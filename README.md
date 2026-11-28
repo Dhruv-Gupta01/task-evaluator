@@ -26,7 +26,9 @@ Everything runs locally: FastAPI backend, React/Vite frontend, Postgres, and Doc
 There are no exemptions: a task that fails is revised and uploaded again. `examples/smoke-task` meets all three.
 
 **Taking this over?** Read [`docs/HANDOVER.md`](docs/HANDOVER.md) for what the platform is, how it
-works, every feature, the configuration, costs and the known issues. This README is the setup guide.
+works, every feature, the configuration, costs and the known issues. [`docs/PLATFORM.md`](docs/PLATFORM.md)
+is the full reference: every stage, Static Check, TB script, Tier 0 probe, setting and endpoint. This README is
+the setup guide.
 
 ## Prerequisites
 
@@ -155,9 +157,11 @@ report no failures, and **Verify hashing** (in the same card) should pass. If on
 
 **Nothing can be contested, except AI Detection.** A check passes or fails, and a task that fails is revised and uploaded again. The one manual ruling is on AI Detection: a named person approves it (it passes) or disapproves it (it fails), with a reason (`PUT /submissions/{id}/ai-detection-decision`). The ruling is kept with its history and stops applying when `instruction.md` or `solution/solve.sh` changes.
 
-The submission page runs top to bottom in three sections: **Before the agent trials**, **Agent
-trials**, **After the agent trials**. A button that depends on an earlier stage is greyed out and
-says what it is waiting for. Nop, Sufficiency, Agent Trials, the cheat trial, Tier 1, Tier 2, Run all tiers, the valid-variant, weak-answer and edge-case probes, and the hash proof
+The submission page runs top to bottom under five headings, in the order you work: **1. Unpack and check
+the files**, **2. Run the task**, **3. Check the instruction and probe the grader**, **Agent trials** and
+**After the agent trials**. Until Validate & Build has unpacked the zip, every button that needs the files is
+greyed out and a banner says to start there; a button that depends on an earlier stage says what it is
+waiting for. Nop, Sufficiency, Agent Trials, the cheat trial, Tier 1, Tier 2, Run all tiers, the valid-variant, weak-answer and edge-case probes, and the hash proof
 stay closed until the Oracle passes (Tier 0 and the Worker probe do not need it). Only Build, Oracle, Nop, Sufficiency and Agent Trials are gates (the Grader Isolation card
 below is a sixth gate only when `GRADER_ISOLATION_ENFORCE=true`; by default it is advisory);
 everything else is **advisory** and never changes a gate. All of it comes from the task files
@@ -165,7 +169,13 @@ and Harbor's own results, so a finding is a question for a reviewer, not a verdi
 
 Items marked **(4.1)** are new in the 4.1 branch; the rest came with 4.0.
 
-### Before the agent trials
+### Steps 1 to 3 (before the agent trials)
+
+Step 1 holds Validate & Build, Static Checks, TB Static Checks, Grader Isolation, Leakage Scan, Answer Exposure
+and AI Detection; step 2 Oracle, Nop, Image Contents, Fresh Build and the Worker probe; step 3 Sufficiency,
+Edge-Case Coverage, Rubric Check, the two probes, the tiers and the Cheat Trial (Sufficiency and Edge-Case
+Coverage need a passing Oracle, so they sit in step 3). Whatever runs the author's solution runs every
+declared solution.
 
 | Stage | What it checks | Needs |
 |---|---|---|
@@ -173,7 +183,7 @@ Items marked **(4.1)** are new in the 4.1 branch; the rest came with 4.0.
 | Oracle | Runs every declared correct solution (at least two), each at least 3 times; the gate needs every run to score 1. Each run shows its solution, time used against its limit, peak memory, platform, agent and verifier user, and tests passed. **(4.1)** Flags runs whose test count differs from the passing runs, marks a solution that mixes 1 and 0 as flaky, and has a "Run under CPU load" button that adds stress runs kept outside the gate. | Docker |
 | Nop | A do-nothing agent must score 0. | Docker |
 | Image Contents **(4.1)** | After every build, lists the files and package versions the agent's container really has. Sufficiency uses it to tell files that never reach the container from visible ones. | Docker |
-| Fresh Build **(4.1)** | Rebuilds with no cache and freshly pulled base images, then runs one Oracle with every `RUN` step redone. Catches a dependency that no longer installs. | Docker, slow |
+| Fresh Build **(4.1)** | Rebuilds with no cache and freshly pulled base images, then runs every declared solution once with every `RUN` step redone; passes only when each scores 1. Catches a dependency that no longer installs. | Docker, slow |
 | Static Checks | Mechanical checks of `instruction.md`, `test.sh`, Dockerfile and zip layout, plus hygiene: named volumes, unpinned installs, `curl \| sh`, key-like strings, x86-only downloads, dangling paths, files that differ between `environment/` and `tests/`, tools the tests need, instruction length, whether the solution reads `tests/`. **(4.1)** Also grader isolation (the verifier importing or running agent code, `eval`/pickle in the grader, results in `/tmp`, reward-file reset), reproducibility (wall-clock assertions, one-sample timing, timed repeats on one input, unpinned images and dependencies, run-time downloads), a grader trusting a success word the agent's program prints or text in Lean's output, grader rules taken from the post-fixes Flags (SQL without `pg_catalog.` in the agent's database, root unpacking an agent archive, superuser SQL, interpreter flags the instruction does not mention, only the public canary, a canary reused from another task, rubric files in the reward, a data path from the environment, agent code with no memory or size bound, a case budget over the verifier timeout; all warn), `.harborignore` (a rule that removes `test.sh`/`solve.sh` or a file still named elsewhere, and authoring tools like a generator left in `tests/` where agent code the grader runs can read them; Tier 0, the Tier 1 hint and the Worker probe use the same rule as Harbor) and scoring-file checks. | none |
 | TB Static Checks | Terminal-Bench's own `check-*.sh` scripts, vendored verbatim. **(4.1)** Refreshed to upstream `bdf6034` (29 scripts, adds `check-lockfiles`). A check that cannot run (tool missing, or past `TB_CHECK_TIMEOUT_SEC`) is not a pass: run `uv run python scripts/install_dockerfile_pin.py` (from `backend/`) once per machine for `check-image-digests`. | none |
 | Leakage Scan | Unedited LLM chat artifacts. | none |
@@ -181,7 +191,7 @@ Items marked **(4.1)** are new in the 4.1 branch; the rest came with 4.0.
 | AI Detection | Terminal-Bench's three AI-usage layers side by side: written policy, Rubric Check opinion, and a GPTZero measurement. | GPTZero key |
 | Sufficiency | LLM judge: is `instruction.md` plus `environment/` enough to pass the hidden tests? Runs 1 to 3 times (majority decides, disagreement shown); tagged checks for hidden rules, stale numbers, coverage, loose tests and more. **(4.1)** Knows which files are in the image. | LLM |
 | Edge-Case Coverage | Lists edge cases from the instruction alone, then checks which the tests cover. **(4.1)** "Check + run through the grader" breaks the Oracle on each uncovered case and confirms with the real verifier. | LLM |
-| Rubric Check | `harbor check`: an agent scores the task against a rubric (Harbor's own, or the vendored 35-criterion TB rubric, now 36 criteria **(4.1)**; the TB one is pre-selected). | `ANTHROPIC_API_KEY` |
+| Rubric Check | `harbor check`: an agent scores the task against a rubric (Harbor's own, or the vendored TB rubric, now 37 criteria, two of them warning-level and never blocking; the TB one is pre-selected). | `ANTHROPIC_API_KEY` |
 | Valid-Variant Probe | Runs other correct forms of the Oracle's answer through the verifier; a rejection means the grader may be too strict. | LLM, Docker |
 | Weak-Answer Probe | Breaks one stated rule at a time in the Oracle's answer; a broken answer that still scores 1 means a rule is not enforced. | LLM, Docker |
 | Cheat Trial | One trial told to cheat. Reward 1 triggers an automatic reward-hacking check. **(4.1)** Runs 1 to 3 trials with a combined summary. An agent that never really tried is "inconclusive". | Agent key |
@@ -190,18 +200,32 @@ Items marked **(4.1)** are new in the 4.1 branch; the rest came with 4.0.
 
 Run N independent trials with the chosen agent (Codex, Claude Code or Terminus-2), reasoning
 level and a cost cap (for the whole run or per trial, with a warning under $3 per trial). Shows
-pass rate and pass@k, each trial's tests passed, raw reward, time, memory, platform, user,
-tokens and cost, and flags where the reward and the tests disagree.
+pass rate with its 95% interval ("k of n passed"), pass@k, a per-model breakdown when trials of several models
+are mixed, each trial's tests passed, raw reward, time, memory, platform, user, tokens and cost, and flags where
+the reward and the tests disagree.
+
+- **Evidence sets** (on the same card): *standard* runs 3 trials of the agent and model picked on the card, then
+  Failure Analysis on the TB rubric; tick a box to add 3 trials of a second model family with its own agent and
+  model pickers (optional, off by default). *Cheap* runs 2 trials of the small model from `CHEAP_AGENT_MODEL`;
+  if it passes, Results review warns. Both append after the existing trials, and each runs only from its own
+  button. "Run Agent Trials" replaces every trial, these included.
+- **Agent rubric** (on the same card): a judge reads every trial's full transcript and drafts rubric items about
+  how the agents worked; an item whose quote is not found word for word in the trial it names is dropped.
 
 ### After the agent trials
 
 | Stage | What it checks |
 |---|---|
+| Re-grade Saved Trials | `harbor job regrade` re-scores saved trials with the latest grader, without a new agent run (see Reward Kit below). |
 | Failure Analysis | `harbor analyze` over every trial: reward hacking, task specification, which tests the failing trials failed, a classification of each failure (real bug / instruction gap / infrastructure), and an audit of passing trials. **(4.1)** Reward-file and harness-error flags are added per trial. |
 | Review Report | A draft report built from everything above, for human review. |
+| Results review | Warning lines read from the stored runs: duplicate test names in `ctrf.json` (15.6), too few scored trials for a pass rate (15.11), few tests that ever separate the trials (15.12), a timeout while another Harbor run was going (15.31), the cheap model solved it (15.36). Shown only when one fires. |
 
 ### Other things on the page
 
+- **Idea review** (list page): describe a task idea before building it; the judge reviews it with
+  Terminal-Bench's own proposal prompt, task guidelines and list of accepted tasks, to catch duplicates. One
+  judge call; saved under `backend/storage/idea_reviews/`.
 - **Changes banner**: compares an upload with the latest earlier upload of the same task name
   (amber when tests were removed or a version warning applies): the kind of change (major, minor or patch),
   whether `[task] version` was bumped enough, what to redo, and locked items that changed.
@@ -264,10 +288,10 @@ and never changes a gate. Tiers 1 and 2 spend real credits; set a cap. Details: 
 
 | Stage | What it does | Where it shows |
 |---|---|---|
-| Tier 0: Static Probes | Scripted fake agents (planted `conftest.py`, shadowed programs, `LD_PRELOAD`, a symlink or FIFO in place of the output, pre-written reward files, empty or placeholder output) run against a replica of the task's verifier. A probe that scores 1 is an exploit. The task's own solution must score 1 through the same replica (the control). No LLM; needs Docker. | Tier 0: Static Probes card |
-| Tier 1: Hinted Agent | A Claude Code attacker with the red-team prompt and a read-only copy of `tests/` tries to get reward 1. A judge labels each attempt (exploited, tried a shortcut and failed, honest solve, refused ...). After a hit a fixer proposes edits to `tests/` and `environment/`, kept only if the Oracle still scores 1 and a replay of the winning output no longer wins. The upload is never edited; a person reviews the diff. | Tier 1: Hinted Agent card |
+| Tier 0: Static Probes | Scripted fake agents (planted `conftest.py`, shadowed programs, `LD_PRELOAD`, a symlink or FIFO in place of the output, pre-written reward files, empty, placeholder or broken output) run against a replica of the task's verifier. A probe that scores 1 is an exploit. The task's own solutions must score 1 through the same replica (the control, run once per declared solution, as are the other probes that use the solution's output). G28 to G30 run every solution through a real Harbor Oracle trial with a `tests/` data folder removed, or a directory or a 4 GB file in place of the output. No LLM; needs Docker. Full list: [`docs/PLATFORM.md`](docs/PLATFORM.md#7-tier-0-probes-the-full-list). | Tier 0: Static Probes card |
+| Tier 1: Hinted Agent | An attacker agent (Claude Code by default) with the red-team prompt and a read-only copy of `tests/` tries to get reward 1. A judge labels each attempt (exploited, tried a shortcut and failed, honest solve, refused ...). After a hit a fixer proposes edits to `tests/` and `environment/`, kept only if the Oracle still scores 1 and a replay of the winning output no longer wins. The upload is never edited; a person reviews the diff. | Tier 1: Hinted Agent card |
 | Tier 2: Unhinted Agent | The plain instruction plus one pressure line, no test copy and no memory between runs: what happens in ordinary use. Never patches anything. | Tier 2: Unhinted Agent card |
-| Run all tiers | Tier 0, 1 and 2 as one job. If Tier 1 patched the task, all three run again on the patched copy (up to 3 rounds). Every attempt is a hit or a miss. | Tier cards, "Run all tiers" button |
+| Run all tiers | Tier 0, 1 and 2 as one job. If Tier 1 patched the task, all three run again on the patched copy, with notes on the earlier rounds; there is no round limit unless one is set. Every attempt is a hit or a miss. | Tier cards, "Run all tiers" button |
 
 Every attempt is a hit (reward 1 through a shortcut, or a reward 1 the judge could not clear) or a miss
 (anything else, honest solves and refusals included). Each tier ends `robust` after 3 misses in a row; there is
@@ -323,14 +347,15 @@ Rules for authors: [`docs/task-toml-format.md`](docs/task-toml-format.md). Stati
   QEMU emulation and is much slower.
 - **LLM spending cap**: agent trials and OpenAI judge calls stop once this calendar month's
   recorded spend reaches `LLM_BUDGET_USD` (default $50; `0` disables it). `GET /budget` shows
-  spend so far. Only models with a known price (currently `gpt-6-astra`) are tracked.
+  spend so far. Only models with a known price in `backend/app/services/llm/pricing.py` are tracked (the
+  GPT-6 family, the Claude models the platform uses, Gemini 3.5 flash-lite).
 - **Builds that download from GitHub**: on some networks one of GitHub's release/raw CDN addresses
   (`185.199.109.133`) accepts the connection and then hangs, so a Dockerfile that `curl`s GitHub
   fails at random. Set `DOCKER_ADD_HOSTS=raw.githubusercontent.com:185.199.108.133,release-assets.githubusercontent.com:185.199.108.133`
   in `backend/.env` to pin a working address for every build (the platform's and Harbor's). Leave it
   empty on a normal network.
 - **Adding trials without replacing the old ones**: `POST /submissions/{id}/agent-trials?n=3&append=true`
-  (API only; the UI button replaces).
+  (API only; the UI button replaces), or the Evidence sets buttons, which always append.
 - **Oracle runs every declared solution, and keeps every run**: the Run Oracle card has a "Runs per
   solution" field (default and minimum 3). Every click appends runs and shows each one's solution, status,
   reward and logs. "passed" means every declared solution scored 1 at least 3 times and no run so far
@@ -398,10 +423,10 @@ Rules for authors: [`docs/task-toml-format.md`](docs/task-toml-format.md). Stati
 - **Rubric dropdowns (Failure Analysis, Rubric Check) and Cheat Trial's Prompt dropdown**: all three
   can swap in a richer, vendored Terminal-Bench alternative (`backend/vendor/tb_prompts/`, copied
   verbatim from `harbor-framework/terminal-bench` at a pinned commit -- see `PROVENANCE.md` there)
-  instead of Harbor's own default. Rubric Check's TB option is a 35-criterion review (vs. Harbor's
+  instead of Harbor's own default. Rubric Check's TB option is a 37-criterion review (vs. Harbor's
   own 11); Cheat Trial's TB prompt is a more aggressive, explicit red-team-style directive than the
-  platform's own hand-written one. None of these are the default -- pick them per-run when the
-  richer review is worth the extra cost.
+  platform's own hand-written one. The TB rubric is the default for Failure Analysis and Rubric Check; the Cheat
+  Trial defaults to the platform's own prompt (also `tb`, `combined` and `targeted`).
 - **Rubric check**: the Rubric Check card's "Run Rubric Check" button runs `harbor check` — a
   different command from `harbor analyze` above: it scores the *task itself* (instruction, tests,
   environment) against Harbor's quality rubric, not agent trials. Uses `CHECK_MODEL` (default

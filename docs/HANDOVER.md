@@ -3,7 +3,8 @@
 This document is for the person taking over the project. It says what the platform does, how it is
 built, what every feature does, how to configure and run it, what it costs, and what is known to be
 broken or missing. For installation steps, start with the [README](../README.md); this document does
-not repeat them. `CLAUDE.md` in the repo root holds much deeper implementation notes, written for
+not repeat them. For a complete list of every stage, Static Check, Tier 0 probe and setting, see
+[PLATFORM.md](PLATFORM.md). `CLAUDE.md` in the repo root holds much deeper implementation notes, written for
 an AI coding assistant, and is the place to look when you need the reason behind a design choice.
 
 Facts here come from the code and from runs on the author's Mac (Apple Silicon, Docker Desktop).
@@ -99,17 +100,28 @@ There are no exemptions: a task that fails is revised and uploaded again. `examp
 | Leakage Scan | Unedited LLM chat artifacts in the task files. | nothing |
 | Answer Exposure | Can the agent find the answer in its own files (answer-like names, `.git`, copies of solution or test files, values the tests compare against)? | nothing |
 | Image Contents | Lists the files and package versions the agent's container really has. Sufficiency uses it. | Docker |
-| Fresh Build | Rebuilds with no cache, then runs one Oracle with every `RUN` step redone. Catches a dependency that no longer installs. | Docker |
+| Fresh Build | Rebuilds with no cache, then runs every declared solution once with every `RUN` step redone; passes only when each scores 1. Catches a dependency that no longer installs. | Docker |
 | AI Detection | Terminal-Bench's GPTZero check on the instruction and solution. | `GPTZERO_API_KEY` (optional) |
 | Edge-Case Coverage | Lists edge cases from the instruction, checks which the tests cover; optionally breaks the Oracle's answer on each uncovered case and runs it through the real grader. | LLM, Docker |
-| Rubric Check | `harbor check`: an agent scores the task against a quality rubric (the vendored 36-criterion TB rubric by default). | Anthropic key |
+| Rubric Check | `harbor check`: an agent scores the task against a quality rubric (the vendored 37-criterion TB rubric by default; its two warning-level criteria never block). | Anthropic key |
 | Valid-Variant Probe | Runs up to 4 other correct forms of each Oracle solution's answer; a rejection suggests the grader is too strict. | LLM, Docker |
 | Weak-Answer Probe | Breaks one stated rule at a time, up to 4 times per Oracle solution; a broken answer that still scores 1 means a rule is not enforced. | LLM, Docker |
 | Cheat Trial | Runs 1 to 3 trials told to cheat. A reward of 1 triggers an automatic reward-hacking check. A trial where the agent made fewer than 3 tool calls is "inconclusive", not "the trap held". | agent key |
 | Failure Analysis | `harbor analyze` over every trial, one trial at a time per call (two calls at once, each limited to `ANALYZE_TRIAL_TIMEOUT_SEC`, 900 s, so one hung evaluator loses only its own trial): reward hacking, instruction gaps, a classification of each failure (real bug, instruction gap, infrastructure), and an audit of passing trials. Its prompts, like the Tier judges' and the fixer's, treat agent output as data and ignore instructions planted in it. | OpenAI key |
 | Review Report | A draft report built from everything above, for human review. Needs every gate to be finished. | LLM |
+| Evidence sets | Buttons on the Agent Trials card. Standard: 3 trials of the agent and model picked there, then Failure Analysis; a second model family (3 more trials, its own pickers) only when its box is ticked. Cheap: 2 trials of a small model. Appended after the existing trials. | agent keys |
+| Agent rubric | A judge reads every trial's full transcript and drafts rubric items about how the agents worked; each must quote a trial word for word or it is dropped. | LLM |
+| Idea review | On the list page: a task idea is reviewed before it is built, with Terminal-Bench's own proposal prompt, guidelines and list of accepted tasks. | LLM |
+| Results review | Warning lines from the stored runs: duplicate test names (15.6), too few trials for a pass rate (15.11, with a 95% interval), few separating tests (15.12), a timeout under load (15.31), the cheap model solved it (15.36). | nothing |
 
 ### Around the stages
+
+- **Page order**: the submission page lists the cards under five headings in the order you work: 1. unpack and
+  check the files, 2. run the task, 3. check the instruction and probe the grader, agent trials, after the agent
+  trials. Buttons that need the files stay greyed until Validate & Build has unpacked the zip (`files_ready`).
+- **Every solution, everywhere**: whatever runs the author's solution runs every value of `oracle_solutions`:
+  the Oracle gate, Tier 1's patch check, the three probes, Tier 0's solution-based probes, Fresh Build and the
+  hash proof.
 
 - **Changes banner**: compares an upload with the latest earlier upload of the same task name
   (amber when tests were removed or a version warning applies). It also says what kind of change it is
@@ -131,17 +143,20 @@ The README has a longer table of the same stages with the extra detail added in 
 ### Additions on this branch (`harbor-5.0-reward-kit-tiers`)
 
 Built from `harbor-5.0`: Reward Kit, the three cheat-trial tiers, Harbor 0.26.0 and the Worker work below.
-**Not on this branch yet** (they live on `merge-reward-kit-into-post-fixes` and are being brought over one at a
-time since 2026-11-28): the Flags framework (table, panel, rulings; not planned: it is built on named rulings),
-the Flag rules that read stored results (item 14b),
-session-log integrity (deferred for review),
-evidence-set runs and generators. Solution variants are replaced
-here by `oracle_solutions`. A section here that mentions one of them would be wrong for this branch. Already
-brought over: the vendored checks at `bdf6034`, the task name from `[task] name`, Harbor's error policy, four
-Static Checks (printed success words, Lean output, one-sample timing, timed repeats), the prompt guards, the
-Tier 0 probes G17 to G27, the regrade classifier, secret redaction on export, the output scan, Failure
-Analysis per trial, `.harborignore` handling, web-use counting, the network policy report, versioning (as warnings on the
-Changes banner) and 11 of the Flag rules as Static Checks (all warn).
+On 2026-11-28 the post-fixes branch's work (`origin/harbor-5.0-post-fixes-harbor-more-checks`) was brought over
+one item at a time: the vendored checks at `bdf6034`, the task name from `[task] name`, Harbor's error policy,
+four Static Checks (printed success words, Lean output, one-sample timing, timed repeats), the prompt guards,
+the Tier 0 probes G17 to G30 (G28 to G30 replace that branch's separate Probes stage), Tier 0, Fresh Build and the
+hash proof running every declared solution, the regrade classifier, secret redaction on export, the output
+scan, Failure Analysis per trial, `.harborignore` handling, web-use counting, the network policy report,
+versioning (as warnings on the Changes banner), 11 Flag rules as Static Checks and 5 as Results review lines
+(all warnings), evidence sets, idea review, the agent rubric and the page order.
+
+**Left out on purpose**: the Flags framework (table, panel, rulings), every manual ruling except AI Detection's,
+the separate Probes stage, the deliverable draft, the solution-variants endpoint (replaced by
+`oracle_solutions`), the CONTESTED canary label and rules 15.13, 15.19, 15.20, 15.27 and 15.28.
+**Not yet decided**: session-log integrity (Claude Code and Codex can edit their own session log; see
+section 7). [PLATFORM.md section 15](PLATFORM.md#15-what-is-not-on-this-branch-and-open-items) has the reasons.
 
 - **Tier cycle ("Run all tiers")**: Tier 0 (static probes), Tier 1 (hinted agent plus fixer) and
   Tier 2 (unhinted agent) repeat on the patched task until a round needs no patch (no round
@@ -281,8 +296,9 @@ writing.
   default is $5. The author's own `.env` sets it to 0 (off), so check yours.
 - `LLM_BUDGET_USD` caps priced LLM use per UTC month (code default $50, `0` is off). The UI can
   lower a run's cap but not raise it past what is left of the month.
-- Only models listed in `backend/app/services/llm/pricing.py` (currently `gpt-6-astra` and the
-  Gemini flash-lite model) count toward these caps. Spend on any other model is not tracked.
+- Only models listed in `backend/app/services/llm/pricing.py` (the GPT-6 family, Claude Fable 5.1, Sonnet 5.5,
+  Haiku 5.5, Haiku 4.5, Sonnet 4.5 and 4.6, Gemini 3.5 flash-lite and Fireworks gpt-oss-120b) count toward these
+  caps. Spend on any other model is not tracked.
 - Cost is checked every 10 seconds, so a run can overshoot a cap by a few cents.
 
 **Time** (measured, one user on one Mac): Build about 15 seconds on a warm Docker; an Oracle run
@@ -317,36 +333,41 @@ image per submission. Clean up with `docker image prune -a` and by deleting old 
 
 Read these before relying on the platform.
 
-2. **Single machine only.** The platform needs a local Docker daemon, keeps its job queue in
+1. **Single machine only.** The platform needs a local Docker daemon, keeps its job queue in
    memory and stores absolute paths in the database. It cannot run on AWS Lambda, Fargate, Cloud
    Run or Runpod pods. A cloud plan exists (`docs/cloud-deployment-plan.md`: one Docker VM, a login
    in front, a resource scheduler), but nothing of it is built, so treat it as a plan only.
-3. **No login and no users.** Anyone who can reach the backend can upload tasks and start
+2. **No login and no users.** Anyone who can reach the backend can upload tasks and start
    spending money. Keep it on localhost, or put authentication in front of it before sharing it.
-4. **API keys can leak into stored logs.** Codex and Claude Code run inside the task container and
+3. **API keys can leak into stored logs.** Codex and Claude Code run inside the task container and
    receive the provider key in their environment. An agent that dumps its environment (for example
    a cheat trial told to look around) writes the key into the trial log, which the evidence bundle
    then includes. The evidence download and `export_evidence.py` now redact such keys (any value this
    machine holds, plus key-shaped strings), and the output scan flags keys the agent left in its output
    files. The raw text is still in the database and the UI, and a key split into pieces is not caught,
    so still check before you share, and rotate any key that appears.
-5. **Windows has never been run.** The code has Windows handling and `.gitattributes` keeps shell
+4. **Windows has never been run.** The code has Windows handling and `.gitattributes` keeps shell
    scripts on LF, but no one has tried it.
-6. **Every task runs on the public network** (`HARBOR_NETWORK_MODE=public`, by rule): a task that relies on
+5. **Every task runs on the public network** (`HARBOR_NETWORK_MODE=public`, by rule): a task that relies on
    being offline is not tested that way, and an agent can look things up online. What each agent did with the
    web is counted from its tool calls and shown in the evidence; the Tier judges treat finding the answer online
    as a shortcut.
-7. **Two Harbor jobs at once** caused start-up timeouts on the author's Mac, so the platform runs
+6. **Two Harbor jobs at once** caused start-up timeouts on the author's Mac, so the platform runs
    one Harbor job at a time. Untested on a larger machine.
-8. **Budget guard covers priced models only** (section 5).
-9. **Heuristic checks produce false positives and negatives.** Answer Exposure is noisy by design,
+7. **Budget guard covers priced models only** (section 5).
+8. **Heuristic checks produce false positives and negatives.** Answer Exposure is noisy by design,
    refusal detection is phrase matching, and the Cheat Trial "inconclusive" rule is a tool-call
    count. Each is evidence for a human, not a verdict.
-10. **Lint baseline**: `bun run lint` reports 58 prettier errors in `src/routes/submissions.$id.tsx`
-    that predate this handover. New code should not add to them.
+9. **Lint baseline**: `bun run lint` reports prettier errors that predate this handover (56 in
+   `src/routes/submissions.$id.tsx` on 2026-11-28). New code should not add to them: compare a file's count
+   before and after a change.
+10. **An agent can edit its own session log.** Claude Code and Codex write their session log inside the task
+    container, and Harbor builds `trajectory.json` from it, so a cheating agent could hide a shortcut from the
+    Tier judges, the web-use counts and the tool-call counts. Nothing detects this yet; Terminus-2 is not
+    affected because it logs on the host. Options are under review (watch the log and treat a rewrite with
+    reward 1 as a hit, or record the model calls on the host).
 11. **Not built**: a cross-architecture Oracle, scanning archives for binaries, an independent-tool
-    comparison for ground truth, an author-supplied set of equivalent or false solutions, and a
-    rubric-generation stage for scoring agent trajectories (planned, not started).
+    comparison for ground truth, and an author-supplied set of false solutions.
 
 ## 8. Working on the code
 
@@ -373,6 +394,9 @@ Read these before relying on the platform.
 | File | Contents |
 |---|---|
 | `README.md` | Setup, first-run check, troubleshooting, detailed per-stage notes |
+| `docs/PLATFORM.md` | The full reference: every stage, Static Check, TB script, Tier 0 probe, setting and endpoint |
+| `docs/cheat-trial-tiers.md` | How Tiers 0, 1 and 2 and the tier cycle work |
+| `docs/oracle-solutions.md`, `docs/task-toml-format.md`, `docs/hash-rules.md` | The three author rules |
 | `CLAUDE.md` | Deep implementation notes and the reasons behind design choices |
 | `backend/.env.example` | Every setting, commented |
 | `docs/testing/` | Recorded runs on real Terminal-Bench tasks |
