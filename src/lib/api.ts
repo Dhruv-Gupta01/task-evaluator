@@ -1363,17 +1363,16 @@ export const api = {
     fetch(`${API_BASE_URL}/submissions/${id}/ai-detection`, { method: "POST" }).then(
       handle<unknown>,
     ),
-  // C5: one downloadable bundle of the build log, static checks and rubric
-  // check -- triggers a browser download rather than returning JSON to read
-  // inline, since the whole point is a file a human can save/attach.
+  // C5: a zip with every stage's result, the summary and the raw run logs -- triggers a
+  // browser download, since the whole point is a file a human can save/attach.
   downloadEvidence: async (id: string) => {
-    const res = await fetch(`${API_BASE_URL}/submissions/${id}/evidence`);
+    const res = await fetch(`${API_BASE_URL}/submissions/${id}/evidence.zip`);
     if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
     const blob = await res.blob();
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `${id}-evidence.json`;
+    a.download = `${id}-evidence.zip`;
     a.click();
     URL.revokeObjectURL(url);
   },

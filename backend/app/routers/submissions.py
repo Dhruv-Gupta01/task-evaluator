@@ -13,7 +13,7 @@ from app.config import get_settings
 from app.db import get_db
 from app.models import LlmSpend, Run, Submission
 from app.schemas import SubmissionListItem, SubmissionSchema, UploadResponse
-from app.services import ai_audit, budget, generators, redaction, grader_isolation, solution_variants, submission_diff, submission_service, task_runner, versioning, versions
+from app.services import ai_audit, budget, evidence_package, generators, redaction, grader_isolation, solution_variants, submission_diff, submission_service, task_runner, versioning, versions
 from app.workers import task_queue
 
 router = APIRouter()
@@ -1109,6 +1109,19 @@ async def trigger_ai_detection(submission_id: str, db: Session = Depends(get_db)
     return {"status": "started"}
 
 
+@router.get("/submissions/{submission_id}/evidence.zip")
+def get_evidence_zip(submission_id: str, db: Session = Depends(get_db)) -> Response:
+    """What "Download evidence" saves: the bundle below, the summary and the raw run logs
+    (services/evidence_package.py)."""
+    bundle = json.loads(get_evidence_bundle(submission_id, db).body)
+    body = evidence_package.build_zip(settings.storage_dir / "submissions" / submission_id, bundle)
+    return Response(
+        content=body,
+        media_type="application/zip",
+        headers={"Content-Disposition": f'attachment; filename="{submission_id}-evidence.zip"'},
+    )
+
+
 @router.get("/submissions/{submission_id}/evidence")
 def get_evidence_bundle(submission_id: str, db: Session = Depends(get_db)) -> Response:
     """C5: one downloadable bundle of the evidence a task review needs --
@@ -1241,6 +1254,8 @@ def get_evidence_bundle(submission_id: str, db: Session = Depends(get_db)) -> Re
             "not_run": schema.image_inventory.status == "not-run",
             "report": _json_or_raw(schema.image_inventory.logs),
         },
+        # Every stage's full result, so a stage with no section of its own above is not lost.
+        "all_stages": schema.model_dump(mode="json"),
         "cost": cost_report,
         "summary_markdown": submission_service.build_summary_markdown(
             schema, total_cost_usd, cost_report

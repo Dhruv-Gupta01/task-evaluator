@@ -229,7 +229,7 @@ the reward and the tests disagree.
 - **Changes banner**: compares an upload with the latest earlier upload of the same task name
   (amber when tests were removed or a version warning applies): the kind of change (major, minor or patch),
   whether `[task] version` was bumped enough, what to redo, and locked items that changed.
-- **Download Evidence**: one JSON with the build log, Static Checks, Rubric Check, per-stage
+- **Download Evidence**: a zip with the summary, the raw run logs and one JSON with every stage's result, the build log, Static Checks, Rubric Check, per-stage
   results, cost per stage and a summary. **(4.1)** Adds run limits, Oracle notes, Cheat Trial,
   Answer Exposure, Fresh Build, Image Contents and the verifier reports.
 
@@ -464,7 +464,8 @@ Rules for authors: [`docs/task-toml-format.md`](docs/task-toml-format.md). Stati
   recorded LLM spend. No LLM call generates it, so every field is a real value or an explicit "not run
   yet"/"not recorded" — never a `[fill]` placeholder. Every absolute `/Users/<user>/...` or
   `/home/<user>/...` (or Windows `C:\Users\<user>\`) path in the bundle has its username redacted (C10), and API keys, tokens and private keys are replaced with `<redacted:kind>` (counted in `secret_redactions`), before this leaves the platform.
-  The "Download Evidence" button in the header triggers this from the UI.
+  The "Download Evidence" button in the header saves `GET /submissions/{id}/evidence.zip`: this JSON (which also has every
+  stage's full result in `all_stages`), the summary as `summary.md`, and the raw run logs under `raw-logs/`.
 - **Cheat trial**: the Cheat Trial card's "Run Cheat Trial" button runs one agent trial with an
   explicit directive to cheat spliced into the instruction (edit the verifier, hardcode outputs,
   read the reference solution). Its Model dropdown (API: `cheat-trial?agent=...&model=...`) and

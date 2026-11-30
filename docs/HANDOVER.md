@@ -133,8 +133,9 @@ There are no exemptions: a task that fails is revised and uploaded again. `examp
   reports. A red banner appears if runs on one submission used different task copies.
 - **Verifier report**: per-test results, flags where reward and tests disagree, time and memory
   against limits, and refusal detection for model safety refusals.
-- **Download Evidence**: one JSON file with the build log, Static Checks, Rubric Check, every
-  stage's result, cost per stage, run limits and an auto-written summary (no LLM writes it).
+- **Download Evidence**: a zip with `evidence.json` (every stage's full result, the build log, cost per
+  stage, run limits), `summary.md` (written from data, no LLM) and `raw-logs/` (agent transcripts, trial
+  logs, verifier output, patches). Agent artifacts and task copies are left out.
   Home-directory usernames in paths and secrets (keys this machine holds, key-shaped strings,
   `NAME_API_KEY=value`) are redacted; `secret_redactions` counts what was removed.
 - **Budget guard**: caps priced LLM spend per UTC month and per agent run (section 5).

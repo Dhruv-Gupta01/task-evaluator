@@ -166,11 +166,15 @@ attacker.
 - **Changes banner**: what changed since the latest earlier upload of the same task (see section 2).
 - **Task version banner**: every Oracle, Nop and agent run records Harbor's task checksum; a red banner appears
   if runs on one submission used different task copies.
-- **Download Evidence**: one JSON file with the build log, Static Checks, Rubric Check, every stage's result,
+- **Download Evidence**: a zip. `evidence.json` holds the build log, every stage's full result (`all_stages`),
   verifier reports, run limits (timeouts as applied, network declared versus run, Harbor version, image facts),
   cost per stage and model, and a summary written from data with no model (gates, pass rate with interval,
   pass@k, per model, refusals, cheat evidence per tier, Results review, changes). Home-folder usernames and
-  secrets are redacted; `secret_redactions` counts what was removed.
+  secrets are redacted; `secret_redactions` counts what was removed. `summary.md` is the same summary as a file,
+  and `raw-logs/` has agent transcripts, trial and job logs, verifier output and patches from every run,
+  redacted the same way. Links are not followed; agent artifacts and task copies are left out; a file over
+  25 MB is listed in `not-included.txt`. The zip holds hidden tests' output, so do not share it with anyone
+  attempting the task.
 - **Budget and versions**: `GET /budget` shows this month's spend; the page header shows the Harbor and Reward
   Kit versions and warns when Harbor is not the tested 0.26.0.
 
@@ -481,7 +485,7 @@ background work and return at once; the page polls `GET /submissions/{id}`.
 
 | Area | Endpoints |
 |---|---|
-| Submissions | `GET /submissions`, `POST /submissions` (upload), `GET /submissions/{id}`, `GET /submissions/{id}/changes`, `GET /submissions/{id}/evidence` |
+| Submissions | `GET /submissions`, `POST /submissions` (upload), `GET /submissions/{id}`, `GET /submissions/{id}/changes`, `GET /submissions/{id}/evidence` (JSON), `GET /submissions/{id}/evidence.zip` (with the raw logs) |
 | Step 1 | `POST /validate`, `/static-checks`, `/hash-proof`, `/tb-static-checks`, `/grader-isolation`, `/leakage-scan`, `/answer-exposure`, `/ai-detection`, `PUT /ai-detection-decision` |
 | Step 2 | `POST /oracle?n=&stress=`, `/nop`, `/image-inventory`, `/fresh-build`, `/worker-probe` (`GET` too) |
 | Step 3 | `POST /sufficiency?runs=`, `/edge-cases?probe=&probe_covered=`, `/rubric-check?rubric=`, `/variant-probe`, `/weak-probe`, `/tier0?repeats=&harbor=`, `/tier1`, `/tier2`, `/tiers`, `/cheat-trial` |
