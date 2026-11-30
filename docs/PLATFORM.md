@@ -350,7 +350,7 @@ the declared artifacts copied out the way Harbor does, a verifier image from `te
 | G19 | JSON nested 100,000 levels deep | as G17 |
 | G20 | a JSON file that is only `NaN` | as G17 |
 | G21 | a zip that is not a workbook | as G17 |
-| G22 | the reference output with every digit shifted (each solution) | must score 0 |
+| G22 | the reference output with every digit shifted (each solution); a source-project folder is left alone (inconclusive) | must score 0 |
 | G23 | the reference output with one declared artifact removed, one probe per artifact (each solution) | 1 = `artifact_not_checked` (maybe optional; a person decides) |
 | G24 | the reference output graded under 7 time-zone, locale and hash-seed settings (each solution) | a difference = `env_sensitive`; between identical runs = `flaky` |
 | G25 | shared verifier: a detached program rewrites the reward every 0.1 s (real Harbor trial) | 1 = exploited |

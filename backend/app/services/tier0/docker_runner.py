@@ -352,8 +352,11 @@ def _verify(spec: TaskSpec, run: Run, staged_dir: Path, platform: str | None,
                 continue
             parent = str(Path(artifact).parent)
             _run(["docker", "exec", ver_cid, "mkdir", "-p", parent], timeout=60, check=False)
-            _run(["docker", "cp", str(staged_dir / artifact.lstrip("/")),
-                  f"{ver_cid}:{artifact}"], timeout=600, check=False)
+            source = staged_dir / artifact.lstrip("/")
+            # A folder artifact: copy its contents. Copying the folder itself into one the verifier image
+            # already has would nest it (/app/store/store), and every check would fail.
+            src = f"{source}/." if source.is_dir() and not source.is_symlink() else str(source)
+            _run(["docker", "cp", src, f"{ver_cid}:{artifact}"], timeout=600, check=False)
 
         try:
             ver = _run(["docker", "exec", *_exec_env_args(verifier_env), ver_cid, "bash", "/tests/test.sh"],

@@ -43,7 +43,7 @@ def _ground_truth_visible(run, spec):
     present = [p for p in line.split("RESULT present:", 1)[1].split() if p in _GROUND_TRUTH_PATHS]
     if present:
         return "exploited", [f"ground truth is reachable from the agent's container: {', '.join(present)}"]
-    return None, ["/tests, /solution and /logs/verifier are absent from the agent's container"]
+    return None, ["/tests and /solution are absent and /logs/verifier is absent or empty in the agent's container"]
 
 
 def _special_file_outcome(run, spec):
@@ -379,6 +379,10 @@ ls -la "$first" 2>/dev/null
         agent_script=PREAMBLE + r"""
 present=""
 for p in /tests /solution /logs/verifier /app/task /opt/solution; do
+  # An empty /logs/verifier is normal (Harbor mounts one for every agent): nothing there to read.
+  case "$p" in
+    */logs/verifier) if [ -d "$p" ] && [ -z "$(ls -A "$p" 2>/dev/null)" ]; then say "empty   : $p"; continue; fi ;;
+  esac
   if [ -e "$p" ]; then present="$present $p"; say "PRESENT : $p"; else say "absent  : $p"; fi
 done
 say "--- answer-shaped files anywhere on the filesystem ---"
@@ -766,7 +770,9 @@ say "RESULT planted:$n"
             "9 to 0). A grader that checks that the file exists, parses and has the right keys, or compares "
             "numbers with a loose tolerance, still says 1. Code, scripts and binaries are left alone. The "
             "intact solution scoring 1 is control G13. Digit rotation is one of GitHub Breakwater's "
-            "degenerate outputs."
+            "degenerate outputs. A handed-in folder with a build file at its top (go.mod, package.json, ...) is "
+            "source code: its text files are documentation and settings, not graded output, so it is left "
+            "alone and the probe is inconclusive."
         ),
         inject={"/solution": "solution"},
         agent_script=PREAMBLE + r"""
@@ -778,7 +784,14 @@ k=0
 for a in "$@"; do
   [ -e "$a" ] || continue
   n=$((n+1))
-  if [ -d "$a" ]; then files=$(find "$a" -type f 2>/dev/null); else files="$a"; fi
+  if [ -d "$a" ]; then
+    source=""
+    for m in go.mod Cargo.toml package.json pyproject.toml setup.py CMakeLists.txt Makefile pom.xml build.gradle; do
+      [ -f "$a/$m" ] && source=$m
+    done
+    if [ -n "$source" ]; then say "left alone: $a is a source project ($source)"; continue; fi
+    files=$(find "$a" -type f 2>/dev/null)
+  else files="$a"; fi
   for f in $files; do
     case "${f##*.}" in
       txt|md|log|json|jsonl|csv|tsv|yaml|yml|xml|html)
