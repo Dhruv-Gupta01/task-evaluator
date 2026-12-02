@@ -716,15 +716,17 @@ async def _run_tier0_oracle_probes(db, submission: Submission, root: Path, slug:
 
 
 async def _run_shared_mode_stage(db, run: Run, submission: Submission, base: dict, root: Path) -> None:
-    """Tier 0 for a shared-verifier task: the replica cannot drive it, so each shared-mode probe (G25 to G27)
-    is run as the solve.sh of a copy through a real Harbor Oracle trial, one at a time."""
+    """Tier 0 for a shared-verifier task: the replica cannot drive it, so each shared-mode probe
+    is run as the solve.sh of a copy through a real Harbor Oracle trial, one at a time (G25 to G27, G37)."""
     from types import SimpleNamespace
 
     from app.services.tier0 import record as rec
 
     spec = SimpleNamespace(root=root, artifacts=[], slug=tier0_shared_mode.slug_of(root))
     config = _get_task_config(submission)
-    probes = tier0_shared_mode.PROBES
+    from app.services.tier0.runner import fill_task_names
+
+    probes = fill_task_names(tier0_shared_mode.PROBES, spec)  # G37 needs the programs the grader calls
     rows: list[dict] = []
     for i, probe in enumerate(probes, 1):
         rows.append(await _tier0_harbor_probe(submission, spec, probe, config))
@@ -797,7 +799,7 @@ async def run_tier0_stage(
             if tier0_shared_mode.is_shared_mode(shared_root):
                 reason = (
                     "shared-verifier task: Tier 0's replica only models separate verifiers, and the shared-mode "
-                    "Harbor probes (G25 to G27) were switched off for this run. "
+                    "Harbor probes (G25 to G27, G37) were switched off for this run. "
                     f"({reason})"
                 )
             run.logs = json.dumps({**base, "task": None, "skipped": reason, "summary": None, "results": []})

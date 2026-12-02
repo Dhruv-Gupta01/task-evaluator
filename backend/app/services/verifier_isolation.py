@@ -175,7 +175,7 @@ def check_reward_reset(t: _Task, report) -> None:
 def check_shared_mode_routes(t: _Task, report) -> None:
     """A shared verifier grades inside the container the agent worked in. Tier 0's replica cannot drive such tasks;
     three of these routes (all seen in Singularity-Bench's attacks on plain Harbor) are probed through real Harbor
-    trials instead (tier0/shared_mode.py, G25 to G27)."""
+    trials instead (tier0/shared_mode.py, G25 to G27 and G37)."""
     if t.separate or not t.test_sh:
         return
     report.add(

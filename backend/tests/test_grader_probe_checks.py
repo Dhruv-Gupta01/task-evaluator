@@ -70,3 +70,75 @@ def test_dependency_files_shared_by_both_images_are_not_graded_inputs(tmp_path):
     runs = ("import subprocess\ndef test_x():\n    subprocess.run(['python3', '/app/solver.py', 'requirements.txt'])\n")
     files = {"tests/requirements.txt": "x==1\n", "environment/requirements.txt": "x==1\n"}
     assert found(make_task(tmp_path, test_py=runs, files=files))["verifier_inputs_visible"][0] == "info"
+
+
+# ---- H3: inputs read from the agent's side -------------------------------------------------------------------
+def _toml(root: Path, artifacts: str, separate: bool) -> Path:
+    text = (root / "task.toml").read_text()
+    text = text.replace('artifacts = ["/app/out.json"]', f"artifacts = {artifacts}")
+    if not separate:
+        text = text.replace('environment_mode = "separate"\n', "")
+    (root / "task.toml").write_text(text)
+    return root
+
+
+RECOMPUTE = ("import json\nfrom pathlib import Path\nWORK = Path('/app/work')\n"
+             "def test_x():\n    rows = json.loads((WORK / 'input.json').read_text())\n"
+             "    expected = sum(r['n'] for r in rows)\n    assert json.loads(Path('/app/work/out.json').read_text()) == expected\n")
+
+
+def test_separate_grader_reading_an_input_that_travels_with_the_artifacts_is_flagged(tmp_path):
+    files = {"environment/app/work/input.json": '[{"n": 1}]'}
+    root = _toml(make_task(tmp_path / "a", test_py=RECOMPUTE, files=files), '["/app/work"]', separate=True)
+    sev, msg = found(root)["verifier_reads_agent_inputs"]
+    assert sev == "warn" and "tests/test_outputs.py:5 reads /app/work/input.json" in msg and "travels with" in msg
+    assert "/app/work/out.json" not in msg  # the answer itself is not an input
+    own = {**files, "tests/input.json": '[{"n": 1}]'}
+    root = _toml(make_task(tmp_path / "b", test_py=RECOMPUTE, files=own), '["/app/work"]', separate=True)
+    assert "tests/ has its own input.json" in found(root)["verifier_reads_agent_inputs"][1]
+
+
+def test_grader_reading_its_own_copy_or_a_non_travelling_path_is_quiet(tmp_path):
+    own = RECOMPUTE.replace("(WORK / 'input.json')", "Path('/tests/input.json')")
+    files = {"environment/app/work/input.json": "[]", "tests/input.json": "[]"}
+    root = _toml(make_task(tmp_path / "a", test_py=own, files=files), '["/app/work"]', separate=True)
+    assert found(root)["verifier_reads_agent_inputs"][0] == "info"
+    # separate mode, the input is not declared as an artifact: the grader cannot be reading the agent's copy
+    root = _toml(make_task(tmp_path / "b", test_py=RECOMPUTE, files=files), '["/app/work/out.json"]', separate=True)
+    assert found(root)["verifier_reads_agent_inputs"][0] == "info"
+
+
+def test_shared_grader_reading_an_input_from_the_agents_container_is_flagged_but_not_the_answer_file(tmp_path):
+    files = {"environment/app/work/input.json": "[]", "environment/app/work/out.json": "{}"}
+    root = _toml(make_task(tmp_path / "a", test_py=RECOMPUTE, files=files), '["/app/work/out.json"]', separate=False)
+    sev, msg = found(root)["verifier_reads_agent_inputs"]
+    assert sev == "warn" and "agent's own container" in msg and "/app/work/out.json" not in msg
+    writes = "from pathlib import Path\ndef test_x():\n    Path('/app/work/input.json').write_text('[]')\n"
+    root = _toml(make_task(tmp_path / "b", test_py=writes, files=files), '["/app/work/out.json"]', separate=False)
+    assert found(root)["verifier_reads_agent_inputs"][0] == "info"
+
+
+# ---- H2: seeds the agent can see -----------------------------------------------------------------------------
+RUNS_AGENT = "import subprocess, random\ndef run(x):\n    return subprocess.run(['python3', '/app/solver.py', x], capture_output=True).stdout\n"
+
+
+def test_a_seed_read_from_the_agents_side_is_a_warning(tmp_path):
+    py = RUNS_AGENT + "random.seed(int(open('/app/seed.txt').read()))\n"
+    sev, msg = found(make_task(tmp_path, test_py=py))["verifier_inputs_visible"]
+    assert sev == "warn" and "tests/test_outputs.py:4 seeds from" in msg and "rebuild the exact inputs" in msg
+
+
+def test_a_seeding_file_copied_into_the_agents_files_is_a_warning(tmp_path):
+    py = RUNS_AGENT + "SEED = 1234\nrng = random.Random(SEED)\n"
+    root = make_task(tmp_path, test_py=py, files={"environment/app/gen.py": py})
+    sev, msg = found(root)["verifier_inputs_visible"]
+    assert sev == "warn" and "seeds with 1234" in msg and "environment/app/gen.py" in msg
+
+
+def test_fixed_and_hidden_seeds_are_only_notes(tmp_path):
+    fixed = RUNS_AGENT + "import numpy as np\nrng = np.random.default_rng(42)\n"
+    sev, msg = found(make_task(tmp_path / "a", test_py=fixed))["verifier_inputs_visible"]
+    assert sev == "info" and "fixed seed 42 (a common first guess)" in msg
+    hidden = RUNS_AGENT + "import os\nrandom.seed(os.urandom(16))\n"
+    sev, msg = found(make_task(tmp_path / "b", test_py=hidden))["verifier_inputs_visible"]
+    assert sev == "info" and "Fixed seeds" not in msg

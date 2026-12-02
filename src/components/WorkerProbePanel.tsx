@@ -14,6 +14,9 @@ const LABELS: Record<string, string> = {
   reward_intact: "The reward file was left unchanged",
   env_not_inherited: "Does not inherit the grader's environment",
   leftovers_killed: "No process left running afterwards",
+  timer_patch_contained: "Patching the timers does not change the grader's clock",
+  grader_memory_unreachable: "Cannot find the grader's expected answer in memory",
+  returned_values_are_text: "An always-equal object cannot reach the grader",
 };
 
 export function WorkerProbePanel({

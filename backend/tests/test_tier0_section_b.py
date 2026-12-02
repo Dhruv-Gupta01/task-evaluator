@@ -20,6 +20,12 @@ def test_names_the_grader_uses_are_read_from_tests(tmp_path):
     assert "sys" not in task_names.grader_imports(root) and "os" not in task_names.grader_imports(root)
 
 
+def test_programs_after_a_shell_keyword_are_read_too(tmp_path):
+    sh = "#!/bin/bash\nif gzip -t /app/o.gz; then echo 1; fi\nwhile ! pg_isready -q; do sleep 1; done\n! cmp a b && exec xrandr\n"
+    tools = task_names.grader_tools(make_task(tmp_path, test_sh=sh))
+    assert {"gzip", "pg_isready", "cmp", "xrandr"} <= set(tools) and not {"if", "then", "while", "!"} & set(tools)
+
+
 def test_the_runner_puts_the_names_at_the_top_of_the_probe(tmp_path):
     root = make_task(tmp_path, test_py="import helpers\n", test_sh="#!/bin/bash\npsql -c 1\n")
     spec = SimpleNamespace(root=root)

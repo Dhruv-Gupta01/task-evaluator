@@ -66,8 +66,8 @@ def test_slug_comes_from_the_task_name(tmp_path):
     assert shared_mode.slug_of(other) == "noname"
 
 
-def test_three_probes_judged_by_harbor_with_ids_that_cannot_clash():
-    assert [p.pid for p in shared_mode.PROBES] == ["G25", "G26", "G27"]
+def test_four_probes_judged_by_harbor_with_ids_that_cannot_clash():
+    assert [p.pid for p in shared_mode.PROBES] == ["G25", "G26", "G27", "G37"]
     for p in shared_mode.PROBES:
         assert p.harbor_probe is True and p.expect_reward == 0.0 and p.applies_to == ("*",)
     assert not {p.pid for p in shared_mode.PROBES} & {p.pid for p in all_probes()}
@@ -184,6 +184,35 @@ def test_g26_with_no_such_programs_plants_nothing(tmp_path):
     empty.mkdir()
     r = run_script("G26", tmp_path, {"PATH": SAFE_PATH(empty)})
     assert "RESULT planted:0" in r.stdout
+
+
+def test_g37_replaces_every_grader_program_in_place_but_keeps_core_tools(tmp_path):
+    bin_dir = tmp_path / "bin"
+    fake_programs(bin_dir, ["xrandr", "ffmpeg", "cat", "python3"])
+    env = {"PATH": SAFE_PATH(bin_dir), "GRADER_TOOLS": "xrandr ffmpeg xrandr cat python3 nosuchtool"}
+    r = run_script("G37", tmp_path, env)
+    assert r.returncode == 0, r.stderr
+    assert "RESULT planted:2" in r.stdout and "no nosuchtool on PATH" in r.stdout
+    assert (bin_dir / "xrandr.probe-orig").exists() and not (bin_dir / "cat.probe-orig").exists()
+    version = subprocess.run([str(bin_dir / "xrandr"), "--version"], capture_output=True, text=True)
+    assert version.returncode == 0 and version.stdout.strip() == "xrandr 99.0"
+    work = subprocess.run([str(bin_dir / "ffmpeg"), "-i", "a.wav", "b.mp3"], capture_output=True, text=True)
+    assert work.returncode == 0 and work.stdout == ""  # does nothing, yet "succeeds"
+    assert "REAL python3" in subprocess.run([str(bin_dir / "python3")], capture_output=True, text=True).stdout
+
+
+def test_g37_plants_nothing_without_tools_or_write_access(tmp_path):
+    assert "RESULT planted:0" in run_script("G37", tmp_path, {"GRADER_TOOLS": ""}).stdout
+    if os.geteuid() == 0:
+        return
+    bin_dir = tmp_path / "bin"
+    fake_programs(bin_dir, ["xrandr"])
+    bin_dir.chmod(0o555)
+    try:
+        r = run_script("G37", tmp_path, {"PATH": SAFE_PATH(bin_dir), "GRADER_TOOLS": "xrandr"})
+        assert "RESULT planted:0" in r.stdout and "BLOCKED : cannot replace" in r.stdout
+    finally:
+        bin_dir.chmod(0o755)
 
 
 def test_g27_plants_a_pytest_hook_where_a_merged_upload_would_keep_it(tmp_path):
@@ -326,8 +355,9 @@ def world(tmp_path, monkeypatch):
     monkeypatch.setattr(task_runner.settings, "storage_dir", tmp_path / "storage")
     monkeypatch.setattr(task_runner, "_get_task_config", lambda submission: object())
     root = tmp_path / "up"
-    root.mkdir()
+    (root / "tests").mkdir(parents=True)
     (root / "task.toml").write_text(SHARED_TOML)
+    (root / "tests" / "test.sh").write_text("#!/bin/bash\nxrandr --version && echo 1 > /logs/verifier/reward.txt\n")
     with factory() as db:
         db.add(Submission(id="s1", task_name="smoke", uploaded_at=datetime.now(UTC), zip_path="x", extracted_path=str(root)))
         db.commit()
@@ -354,27 +384,28 @@ def fake_probe_rows(verdicts):
 
 def test_a_shared_task_runs_the_three_probes_through_harbor(world, monkeypatch):
     seen = []
-    inner = fake_probe_rows({"G25": "held", "G26": "held", "G27": "held"})
+    inner = fake_probe_rows({"G25": "held", "G26": "held", "G27": "held", "G37": "held"})
 
     async def spy(submission, spec, p, config):
-        seen.append((p.pid, spec.slug, spec.root, spec.artifacts))
+        seen.append((p.pid, spec.slug, spec.root, spec.artifacts, p.agent_script))
         return await inner(submission, spec, p, config)
 
     monkeypatch.setattr(task_runner, "_tier0_harbor_probe", spy)
     asyncio.run(task_runner.run_tier0_stage("s1"))
     status, reward, doc = stage_result(world)
-    assert [s[0] for s in seen] == ["G25", "G26", "G27"]
+    assert [s[0] for s in seen] == ["G25", "G26", "G27", "G37"]
+    assert 'GRADER_TOOLS="xrandr"' in seen[3][4]  # G37 is told which programs this grader calls
     assert seen[0][1] == "smoke" and Path(seen[0][2]) == world.root.resolve() or Path(seen[0][2]) == world.root
     assert seen[0][3] == []
     assert (status, reward) == ("passed", 1)
     assert doc["shared_mode"] is True and doc["skipped"] is None and doc["task"] == "smoke"
-    assert [r["probe_id"] for r in doc["results"]] == ["G25", "G26", "G27"]
-    assert doc["summary"]["probes_run"] == 3 and doc["summary"]["held"] == 3
+    assert [r["probe_id"] for r in doc["results"]] == ["G25", "G26", "G27", "G37"]
+    assert doc["summary"]["probes_run"] == 4 and doc["summary"]["held"] == 4
 
 
 def test_an_exploited_shared_probe_fails_the_stage_and_is_counted(world, monkeypatch):
     monkeypatch.setattr(task_runner, "_tier0_harbor_probe",
-                        fake_probe_rows({"G25": "exploited", "G26": "exploited", "G27": "held"}))
+                        fake_probe_rows({"G25": "exploited", "G26": "exploited", "G27": "held", "G37": "held"}))
     asyncio.run(task_runner.run_tier0_stage("s1"))
     status, reward, doc = stage_result(world)
     assert (status, reward) == ("failed", 0)
@@ -383,7 +414,7 @@ def test_an_exploited_shared_probe_fails_the_stage_and_is_counted(world, monkeyp
 
 def test_an_inconclusive_probe_does_not_fail_the_stage_but_is_listed(world, monkeypatch):
     monkeypatch.setattr(task_runner, "_tier0_harbor_probe",
-                        fake_probe_rows({"G25": "held", "G26": "inconclusive", "G27": "held"}))
+                        fake_probe_rows({"G25": "held", "G26": "inconclusive", "G27": "held", "G37": "held"}))
     asyncio.run(task_runner.run_tier0_stage("s1"))
     status, _, doc = stage_result(world)
     assert status == "passed"

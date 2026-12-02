@@ -224,7 +224,8 @@ is written on the host (see section 7). [PLATFORM.md section 15](PLATFORM.md#15-
     agent-writable path in `Worker(...)` or its chained `.run(SCRIPT, files=[...])`.
   - `verifier_shared_mode_routes` (warn, Static Checks): a task graded inside the agent's own container leaves a
     program left running, a swapped program on PATH, a planted `conftest.py` and visible files open. Tier 0
-    probes the program, PATH and conftest routes through real Harbor trials (G25 to G27).
+    probes the program, PATH and conftest routes through real Harbor trials (G25 to G27), and G37 replaces every
+    other program the grader calls, in place, by a fake that exits 0 (H6).
   - `verifier_queries_agent_service` (warn, shared mode only): the grader queries `localhost:PORT` and nothing in the
     task starts that port, so only a server the agent left running can answer, outside any Worker. Tried on fixtures
     only; none of the stored real tasks queries localhost.
@@ -233,7 +234,8 @@ is written on the host (see section 7). [PLATFORM.md section 15](PLATFORM.md#15-
     verifier image (from `tests/` minus what `.harborignore` keeps out, like Harbor), runs a Worker in it as root, and has it try to read `/tests`, write the reward file, keep a
     background process and read the environment. Ten checks (non-root uid and gid, no extra groups, no-new-privs, no
     capabilities, `/tests` and the reward file unreachable, reward intact, environment not inherited, leftovers
-    killed). Reward Kit 0.2.4 already verifies most of this itself and fails closed; the probe shows what it looks like
+    killed), plus three in-process tricks run as agent code inside the Worker (patched timers, a search of the
+    grader's memory for its expected answer, an always-equal object; H4), which the no-Worker control shows succeed. Reward Kit 0.2.4 already verifies most of this itself and fails closed; the probe shows what it looks like
     from inside. A control run as plain root fails 9 of 10. Passed on pg-wal-recovery and the Reward Kit test task.
     Advisory; skipped when the grader has no Worker. It uses the default `private_paths` only.
 

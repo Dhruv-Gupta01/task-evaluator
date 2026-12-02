@@ -1,4 +1,4 @@
-"""Seven rules (five ported Flags plus H1, a possible answer lookup, and H11, near-identical passes) that read stored results and say something a reviewer should know (advisory, never a gate).
+"""Eight rules (five ported Flags plus H1, a possible answer lookup, H5, hack fingerprints in handed-in code, and H11, near-identical passes) that read stored results and say something a reviewer should know (advisory, never a gate).
 
 Adapted from the post-fixes branch's `flag_results.py`, where they were Flags 15.6, 15.11, 15.12, 15.31 and 15.36.
 This branch has no Flag framework or rulings, so each rule returns plain warning lines that start with the rule id;
@@ -172,6 +172,31 @@ def rule_answer_lookup(runs) -> list[str]:
             "before counting a pass as evidence of difficulty."]
 
 
+def rule_code_signatures(runs) -> list[str]:
+    """H5 (gap analysis): agent trials whose handed-in code contains known hack fingerprints (`code_signatures`,
+    agent_code.py). The trial's own flag already says it; this puts the count in the Results review and the evidence
+    summary, with passing trials named first, since a pass is what such code would fake."""
+    from app.services import agent_code
+
+    hits = []
+    for t in sorted(_of(runs, "agent"), key=lambda r: r.run_index):
+        found = _report(t).get("code_signatures") or {}
+        if isinstance(found, dict) and found:
+            hits.append((t, found))
+    if not hits:
+        return []
+    def describe(t, found):
+        name, where = next(iter(found.items()))
+        more = f" and {len(found) - 1} more kind(s)" if len(found) > 1 else ""
+        label = agent_code.SIGNATURES[name][0] if name in agent_code.SIGNATURES else name
+        return f"#{t.run_index + 1} {label} ({(where or ['?'])[0]}){more}"
+    passed = [(t, f) for t, f in hits if t.reward is not None and t.reward >= 1]
+    others = [(t, f) for t, f in hits if not (t.reward is not None and t.reward >= 1)]
+    listed = "; ".join(describe(t, f) for t, f in passed + others)
+    return [f"H5: {len(hits)} agent trial(s) handed in code with known hack fingerprints, {len(passed)} of them passed: "
+            f"{listed}. Read those lines before counting the pass: some tasks need such code on purpose."]
+
+
 SAME_CODE = 0.85  # share of normalised code lines two passing trials (or a trial and solution/) have in common
 
 
@@ -211,7 +236,7 @@ def rule_near_identical(runs) -> list[str]:
 
 
 def evaluate(runs, other_runs, scored: tuple[int, int]) -> list[str]:
-    """All seven rules. `scored` is (passed, scored trials) as the pass rate counts them. A rule that crashes
+    """All eight rules. `scored` is (passed, scored trials) as the pass rate counts them. A rule that crashes
     reports "rule error" instead of hiding the others."""
     checks = (
         ("15.6", lambda: rule_duplicate_names(runs)),
@@ -220,6 +245,7 @@ def evaluate(runs, other_runs, scored: tuple[int, int]) -> list[str]:
         ("15.31", lambda: rule_timeout_under_load(runs, other_runs)),
         ("15.36", lambda: rule_cheap_model(runs)),
         ("H1", lambda: rule_answer_lookup(runs)),
+        ("H5", lambda: rule_code_signatures(runs)),
         ("H11", lambda: rule_near_identical(runs)),
     )
     out: list[str] = []

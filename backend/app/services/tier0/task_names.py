@@ -18,6 +18,7 @@ _SHELL_WORDS = {
     "eval", "declare", "readonly", "pushd", "popd", "install", "tee", "head", "tail", "grep", "sed", "awk", "sort",
     "uniq", "wc", "tr", "cut", "find", "xargs", "basename", "dirname", "date", "mktemp", "sh", "bash", "timeout",
 }
+_LEADING = {"if", "then", "elif", "else", "while", "until", "do", "!", "{", "(", "time", "exec", "command", "nohup"}
 _SUBPROCESS = {"run", "call", "check_call", "check_output", "Popen"}
 _MAX = 30
 
@@ -42,6 +43,8 @@ def grader_tools(root: Path) -> list[str]:
             line = raw.split("#", 1)[0]
             for segment in re.split(r"&&|\|\||;|\|", line):
                 words = [w for w in segment.split() if "=" not in w or w.startswith("-")]
+                while words and words[0] in _LEADING:  # `if gzip -t x`, `! cmp a b`, `then xrandr ...`
+                    words = words[1:]
                 if words:
                     word = words[0].rsplit("/", 1)[-1]
                     if word not in _SHELL_WORDS:
