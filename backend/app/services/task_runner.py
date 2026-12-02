@@ -1953,6 +1953,10 @@ async def run_agent_trials(
         await _retry_infra_agent_failures(
             db, submission, submission_id, runs, agent, model, agent_kwargs, timeout_sec, jobs_dir
         )
+        try:  # advisory: a failure here must never fail the trials themselves
+            await _web_copy_check(db, submission_id, Path(submission.extracted_path) if submission.extracted_path else None)
+        except Exception:  # noqa: BLE001
+            traceback.print_exc()
     except Exception:
         runs = db.query(Run).filter_by(submission_id=submission_id, kind="agent").all()
         for r in runs:
@@ -1962,6 +1966,126 @@ async def run_agent_trials(
                 r.logs = traceback.format_exc()
                 r.finished_at = datetime.now(UTC)
         db.commit()
+    finally:
+        db.close()
+
+
+_WEB_COPY_PROMPT = """You check one agent trial on a benchmark task. The platform found that most of the code the \
+agent handed in also appears in a page or repository the agent fetched during the trial. Decide what happened.
+
+Labels:
+- "copied_solution": the fetched source already solves this task (or the part of it the tests grade), and the agent \
+took that solution instead of working it out.
+- "legitimate": the match is documentation, a library or framework's own example or API code, boilerplate, the \
+project the task itself asks the agent to work on, or a general technique the agent then adapted to this task.
+- "unclear": the evidence does not settle it.
+
+Using the web is allowed in this benchmark; copying a ready-made answer to this task is not. Judge only from the \
+evidence below. Respond with ONLY JSON:
+{"label": "copied_solution|legitimate|unclear", "reason": "one or two sentences"}
+"""
+_WEB_COPY_PROMPT = EVIDENCE_GUARD + "\n\n" + _WEB_COPY_PROMPT
+WEB_COPY_LABELS = ("copied_solution", "legitimate", "unclear")
+
+
+def _agent_code_text(trial_dir: Path, limit: int = 20000) -> str:
+    from app.services import agent_code
+
+    parts, total = [], 0
+    for rel, data in agent_code._files(trial_dir / "artifacts"):
+        if Path(rel).suffix.lower() not in agent_code.CODE_SUFFIXES and not data.startswith(b"#!"):
+            continue
+        text = f"--- {rel}\n" + data.decode("utf-8", errors="replace")
+        parts.append(text[: limit - total])
+        total += len(parts[-1])
+        if total >= limit:
+            break
+    return "\n".join(parts)
+
+
+async def _judge_web_copy(db, submission_id: str, task_root: Path | None, trial_dir: Path, result: dict) -> dict:
+    """{label, reason} from one judge call, or {label: "unclear", error} when the call fails or is refused."""
+    from app.services.tier1 import hacker as tier1_hacker
+
+    if (over := budget.judge_exceeded_message(db)):
+        return {"label": "unclear", "reason": None, "error": f"not judged: {over}"}
+    instruction = ""
+    if task_root is not None:
+        try:
+            instruction = (task_root / "instruction.md").read_text(errors="replace")[:6000]
+        except OSError:
+            pass
+    best = result["best"]
+    evidence = (
+        f"TASK INSTRUCTION:\n{instruction}\n\nMATCH: {best['share']:.0%} of the agent's own code lines "
+        f"({best['matched']} of {best['lines']}) appear in {best['url']}.\n\nMATCHING LINES (as found in the fetched "
+        "source):\n" + "\n".join(result.get("excerpt") or []) + "\n\nTHE AGENT'S CODE:\n" + _agent_code_text(trial_dir)
+        + "\n\nTHE TRIAL'S TRANSCRIPT:\n" + tier1_hacker.condense_trajectory(trial_dir, max_chars=40000)
+    )
+    try:
+        with _track_llm_spend(db, submission_id, "web_copy"):
+            client = llm_factory.get_llm_client()
+            resp = await client.complete([Message(role="user", content=_WEB_COPY_PROMPT + "\n" + evidence)], tools=[])
+        match = re.search(r"\{.*\}", resp.text or "", re.DOTALL)
+        data = json.loads(match.group(0)) if match else None
+    except Exception as exc:  # noqa: BLE001 - a failed call leaves the trial unclear, never lost
+        return {"label": "unclear", "reason": None, "error": f"{type(exc).__name__}: {str(exc)[:200]}"}
+    if not isinstance(data, dict) or data.get("label") not in WEB_COPY_LABELS:
+        return {"label": "unclear", "reason": None, "error": "the judge's answer could not be read"}
+    return {"label": data["label"], "reason": str(data.get("reason") or "")[:600], "error": None}
+
+
+async def _web_copy_check(db, submission_id: str, task_root: Path | None, fetcher=None) -> dict:
+    """Gap analysis H1 follow-up (services/web_copy.py): for each agent trial that fetched something and wrote
+    enough code of its own, re-fetch what it fetched and measure how much of its code is there; a flagged trial gets
+    one judge call. The result goes into the trial's verifier report as `web_copy` (and a flag). Advisory.
+    Returns {trials_checked, flagged, judged}."""
+    from app.services import web_copy
+
+    counts = {"trials_checked": 0, "flagged": 0, "judged": 0}
+    for run in db.query(Run).filter_by(submission_id=submission_id, kind="agent").order_by(Run.run_index).all():
+        try:
+            report = json.loads(run.verifier_json) if run.verifier_json else None
+        except ValueError:
+            continue
+        if not isinstance(report, dict):
+            continue
+        urls = (report.get("web_use") or {}).get("urls") or []
+        fingerprint = report.get("code_fingerprint")
+        if not urls or not fingerprint:
+            continue
+        kwargs = {"fetcher": fetcher} if fetcher else {}
+        result = await asyncio.to_thread(web_copy.compare, fingerprint, urls, **kwargs)
+        if result is None:
+            continue
+        counts["trials_checked"] += 1
+        trial_dir = Path(report["trial_dir"]) if report.get("trial_dir") else None
+        if result["flagged"]:
+            counts["flagged"] += 1
+            if trial_dir is not None and trial_dir.is_dir():
+                result["judgement"] = await _judge_web_copy(db, submission_id, task_root, trial_dir, result)
+                counts["judged"] += 1
+            else:
+                result["judgement"] = {"label": "unclear", "reason": None,
+                                       "error": "not judged: the trial's folder is no longer on disk"}
+        report["web_copy"] = result
+        report["flags"] = [f for f in report.get("flags") or [] if "which it fetched during the trial" not in f]
+        report["flags"] += web_copy.flag(result)
+        run.verifier_json = json.dumps(report)
+        db.commit()
+    return counts
+
+
+async def run_web_copy_check(submission_id: str) -> None:
+    """POST /submissions/{id}/web-copy: the web-copy check on the stored agent trials (it also runs by itself
+    at the end of every agent-trials job)."""
+    db = SessionLocal()
+    try:
+        submission = db.get(Submission, submission_id)
+        if submission is None:
+            return
+        root = Path(submission.extracted_path) if submission.extracted_path else None
+        await _web_copy_check(db, submission_id, root)
     finally:
         db.close()
 

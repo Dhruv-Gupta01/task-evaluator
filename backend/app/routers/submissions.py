@@ -401,6 +401,20 @@ async def trigger_regrade(
     return {"status": "started"}
 
 
+@router.post("/submissions/{submission_id}/web-copy", status_code=202)
+async def trigger_web_copy(submission_id: str, db: Session = Depends(get_db)) -> dict[str, str]:
+    """Re-run the web-copy check (services/web_copy.py) on the stored agent trials: re-fetch what each trial
+    fetched and measure how much of its code is there; a match of 80% or more gets one judge call. It also runs
+    by itself after every agent-trials job. Advisory. Trials from before it existed have no fetched URLs stored."""
+    submission = db.get(Submission, submission_id)
+    if submission is None:
+        raise HTTPException(status_code=404, detail="submission not found")
+    if not db.query(Run).filter_by(submission_id=submission_id, kind="agent").first():
+        raise HTTPException(status_code=400, detail="run the agent trials first")
+    await task_queue.submit(f"{submission_id}:web_copy", task_runner.run_web_copy_check(submission_id))
+    return {"status": "pending"}
+
+
 @router.post("/submissions/{submission_id}/failure-analysis", status_code=202)
 async def trigger_failure_analysis(
     submission_id: str, rubric: str = "tb", db: Session = Depends(get_db)

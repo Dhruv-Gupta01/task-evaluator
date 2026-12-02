@@ -738,6 +738,7 @@ def _parse_trial(
         code = agent_code.fingerprint(trial_dir, task_toml.parent if task_toml is not None else None)
         if code:
             outcome.report["code_fingerprint"] = code
+        outcome.report["trial_dir"] = str(trial_dir)  # so later checks (web_copy) can find the code and trajectory
         # J: a refusal scores 0 like a real failure; label it so the pass rate can be read both ways.
         refusal = refusal_detector.detect(
             trial_dir, reward, tool_calls, str(result.get("exception_info") or "")

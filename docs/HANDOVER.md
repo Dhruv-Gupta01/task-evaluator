@@ -229,6 +229,9 @@ is written on the host (see section 7). [PLATFORM.md section 15](PLATFORM.md#15-
   - `verifier_queries_agent_service` (warn, shared mode only): the grader queries `localhost:PORT` and nothing in the
     task starts that port, so only a server the agent left running can answer, outside any Worker. Tried on fixtures
     only; none of the stored real tasks queries localhost.
+  - **Web copy check** (`services/web_copy.py`, after every agent-trials job and `POST /submissions/{id}/web-copy`):
+    re-fetches the pages a trial fetched (public addresses only, size-capped) and flags a trial whose own code is 80%
+    or more in one of them; a model then labels it copied / legitimate / unclear (Results review rule H1).
   - **Worker probe** (`services/worker_probe.py`, `POST`/`GET /submissions/{id}/worker-probe`, the Worker Probe card,
     a "Worker probe" line in the evidence summary and `worker_probe` in the evidence download): builds the task's own
     verifier image (from `tests/` minus what `.harborignore` keeps out, like Harbor), runs a Worker in it as root, and has it try to read `/tests`, write the reward file, keep a

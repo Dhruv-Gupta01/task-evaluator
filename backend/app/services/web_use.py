@@ -79,6 +79,7 @@ def _text(arguments) -> str:
 _BENCHMARK = re.compile(r"terminal[-_ ]?bench|tbench\.ai|(?<![\w-])t-bench\b", re.IGNORECASE)
 _FULL_URL = re.compile(r"https?://[^\s'\"<>)]+", re.IGNORECASE)
 _MAX_LOOKUPS = 5
+_MAX_URLS = 10
 
 
 def task_slug(task_toml: Path | str | None) -> str | None:
@@ -125,6 +126,13 @@ def scan(trial_dir: Path | str | None, task_name: str | None = None) -> dict | N
     hosts: list[str] = []
     examples: list[str] = []
     lookups: list[str] = []
+    fetched: list[dict] = []  # what web_copy re-fetches: {url, clone}
+
+    def note_url(url: str, clone: bool) -> None:
+        url = url.rstrip(".,;:'\"")
+        host = _URL.match(url)
+        if host and _external(host.group(1)) and len(fetched) < _MAX_URLS and all(u["url"] != url for u in fetched):
+            fetched.append({"url": url, "clone": clone})
 
     def note_lookup(where: str, web_text: str) -> None:
         found = _lookup(where, web_text, task_name)
@@ -144,6 +152,8 @@ def scan(trial_dir: Path | str | None, task_name: str | None = None) -> dict | N
                 web_calls += 1
                 see(args)
                 note_lookup(name, args)
+                for url in _FULL_URL.findall(args):
+                    note_url(url, False)
                 if len(examples) < _MAX_EXAMPLES:
                     examples.append(f"{name}: {' '.join(args.split())[:140]}")
             elif _SHELL_TOOL.search(name):
@@ -155,10 +165,12 @@ def scan(trial_dir: Path | str | None, task_name: str | None = None) -> dict | N
                     got_fetch = False  # curl to localhost or a sidecar is not a look-up on the web
                 if got_fetch:
                     fetches += 1
+                    clone = bool(re.search(r"\bgit\s+clone\b", commands, re.IGNORECASE))
                     for url in _FULL_URL.findall(text):
                         host = _URL.match(url)
                         if host and _external(host.group(1)):
                             note_lookup(name, url)
+                            note_url(url, clone)
                 if got_install:
                     installs += 1
                 if got_fetch or got_install:
@@ -173,6 +185,7 @@ def scan(trial_dir: Path | str | None, task_name: str | None = None) -> dict | N
         "hosts": hosts[:_MAX_HOSTS],
         "examples": examples,
         "lookups": lookups,
+        "urls": fetched,
     }
 
 

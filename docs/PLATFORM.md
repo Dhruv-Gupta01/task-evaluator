@@ -453,6 +453,7 @@ Advisory warning lines read from the stored runs, shown in the Results review bo
 | H11 | passing agent trials handed in nearly the same code (85% or more of normalised lines, starter code in `environment/` left out), or code that is mostly `solution/`: the passes may not be independent |
 | H5 | an agent trial's handed-in code contains known hack fingerprints (the code signatures above); passing trials are named first |
 | H1 | an agent trial's fetch or web search reached the benchmark's own sources (Terminal-Bench repositories or site) or named this task: it may have looked the answer up; read the trajectory |
+| H1 (web copy) | 80% or more of an agent trial's own code lines (comments, short lines and starter code from `environment/` left out) appear in a page or repository it fetched during the trial; the platform re-fetched it (public addresses only, size-capped, nothing run) and a model labelled the trial `copied_solution`, `legitimate` or `unclear`, which the line quotes. Runs by itself after every agent-trials job; `POST /submissions/{id}/web-copy` re-runs it |
 
 ---
 

@@ -103,8 +103,25 @@ export interface LogCheck {
   mismatches: string[];
   note: string;
 }
+// How much of the agent's own code appears in a page it fetched (backend services/web_copy.py). Advisory.
+export interface WebCopyCheck {
+  url: string;
+  share: number | null; // share of the agent's own code lines found there; null when the fetch failed
+  matched: number;
+  lines: number;
+  error: string | null;
+}
+export interface WebCopy {
+  checked: WebCopyCheck[];
+  best: WebCopyCheck | null;
+  flagged: boolean; // best share >= threshold
+  excerpt: string[];
+  threshold: number;
+  judgement?: { label: "copied_solution" | "legitimate" | "unclear"; reason: string | null; error: string | null };
+}
 export interface VerifierReport {
   web_use?: WebUse | null;
+  web_copy?: WebCopy | null;
   cheat_patterns?: CheatPatterns | null;
   log_check?: LogCheck | null;
   // Upstream's CTRF validation of this run's report; null = not checked (not graded, or recorded earlier).

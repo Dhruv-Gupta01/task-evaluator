@@ -48,6 +48,9 @@ class VerifierReport(BaseModel):
     cheat_patterns: dict | None = None
     # H5: hack fingerprints in the code the agent handed in (services/agent_code.py): {signature: ["file:line"]}.
     code_signatures: dict | None = None
+    # H1 follow-up: how much of the agent's own code appears in a page it fetched (services/web_copy.py):
+    # {checked: [{url, share, matched, lines, error}], best, flagged, excerpt, threshold, judgement?: {label, reason, error}}.
+    web_copy: dict | None = None
     # Does the agent's log match Harbor's own record of the run? (services/log_check.py): {consistent, agent, sha256,
     # mismatches, note}; consistent None = not comparable (another agent, or no totals).
     log_check: dict | None = None

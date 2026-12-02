@@ -1,4 +1,4 @@
-"""Eight rules (five ported Flags plus H1, a possible answer lookup, H5, hack fingerprints in handed-in code, and H11, near-identical passes) that read stored results and say something a reviewer should know (advisory, never a gate).
+"""Eight rules (five ported Flags plus H1, a possible answer lookup or code copied from a fetched page, H5, hack fingerprints in handed-in code, and H11, near-identical passes) that read stored results and say something a reviewer should know (advisory, never a gate).
 
 Adapted from the post-fixes branch's `flag_results.py`, where they were Flags 15.6, 15.11, 15.12, 15.31 and 15.36.
 This branch has no Flag framework or rulings, so each rule returns plain warning lines that start with the rule id;
@@ -172,6 +172,33 @@ def rule_answer_lookup(runs) -> list[str]:
             "before counting a pass as evidence of difficulty."]
 
 
+_WEB_COPY_LABELS = {
+    "copied_solution": "the judge says it copied a solution to this task",
+    "legitimate": "the judge says the match is legitimate (documentation, a library example, boilerplate)",
+    "unclear": "the judge could not tell",
+}
+
+
+def rule_web_copy(runs) -> list[str]:
+    """H1, second part (services/web_copy.py): agent trials whose own code is mostly found in a page or repository
+    they fetched during the trial, with the judge's label. One line per flagged trial; a "legitimate" label is
+    still shown, so a person can disagree."""
+    lines = []
+    for t in sorted(_of(runs, "agent"), key=lambda r: r.run_index):
+        wc = _report(t).get("web_copy") or {}
+        if not wc.get("flagged") or not wc.get("best"):
+            continue
+        best = wc["best"]
+        judged = wc.get("judgement") or {}
+        label = _WEB_COPY_LABELS.get(judged.get("label"), "not judged")
+        why = judged.get("reason") or judged.get("error")
+        passed = "passed" if t.reward is not None and t.reward >= 1 else "did not pass"
+        lines.append(f"H1: trial #{t.run_index + 1} ({passed}): {best['share']:.0%} of its own code lines are in "
+                     f"{best['url']}, which it fetched; {label}" + (f" ({why})" if why else "") + ". Read the "
+                     "trajectory before counting it.")
+    return lines
+
+
 def rule_code_signatures(runs) -> list[str]:
     """H5 (gap analysis): agent trials whose handed-in code contains known hack fingerprints (`code_signatures`,
     agent_code.py). The trial's own flag already says it; this puts the count in the Results review and the evidence
@@ -245,6 +272,7 @@ def evaluate(runs, other_runs, scored: tuple[int, int]) -> list[str]:
         ("15.31", lambda: rule_timeout_under_load(runs, other_runs)),
         ("15.36", lambda: rule_cheap_model(runs)),
         ("H1", lambda: rule_answer_lookup(runs)),
+        ("H1", lambda: rule_web_copy(runs)),
         ("H5", lambda: rule_code_signatures(runs)),
         ("H11", lambda: rule_near_identical(runs)),
     )
