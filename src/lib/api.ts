@@ -35,6 +35,35 @@ export interface SuggestedVerdict {
   action: string;
 }
 
+// What a submission has cost so far, by the cards on the page and by trial (backend services/cost_tables.py).
+export interface CostCardRow {
+  card: string; // the card's title on the page
+  stages: string[];
+  calls: number;
+  cost_usd: number;
+  share: number; // 0..1 of the total
+  input_tokens: number;
+  output_tokens: number;
+  roles: Record<string, number>; // agent, judge, fixer, check, analysis, model call
+}
+export interface CostTrialRow {
+  card: string;
+  trial: number | null; // null: cost not tied to one trial or attempt
+  label: string;
+  calls: number;
+  cost_usd: number;
+  input_tokens: number;
+  output_tokens: number;
+  roles: Record<string, number>;
+  models: string[];
+}
+export interface CostTables {
+  total_usd: number;
+  by_card: CostCardRow[];
+  by_trial: CostTrialRow[];
+  notes: string[];
+}
+
 // Known ways of faking a pass found in what an agent ran (services/cheat_patterns.py). A lead for a reader, not a
 // verdict: a task can ask for some of these on purpose.
 export interface CheatPatternFinding {
@@ -1135,6 +1164,7 @@ export const api = {
   listSubmissions: () => fetch(`${API_BASE_URL}/submissions`).then(handle<SubmissionListItem[]>),
   getSubmission: (id: string) =>
     fetch(`${API_BASE_URL}/submissions/${id}`).then(handle<Submission>),
+  getCost: (id: string) => fetch(`${API_BASE_URL}/submissions/${id}/cost`).then(handle<CostTables>),
   uploadSubmission: (file: File) => {
     const fd = new FormData();
     fd.append("file", file);

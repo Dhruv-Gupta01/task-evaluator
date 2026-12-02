@@ -8,7 +8,7 @@ from app.config import get_settings
 from sqlalchemy.orm import object_session
 
 from app.models import LlmSpend, Run, Submission
-from app.services import ai_audit, cheat_patterns, grader_isolation, image_inventory, network_policy, result_rules, solution_variants, verifier_report, versions, web_use
+from app.services import ai_audit, cheat_patterns, cost_tables, grader_isolation, image_inventory, network_policy, result_rules, solution_variants, verifier_report, versions, web_use
 from app.services.harbor_runner import CODEX_BAKE_NOTE_MARKER
 from app.services.task_config import TaskConfig
 from app.services.tier2 import memory as tier2_memory
@@ -1054,6 +1054,29 @@ def _fmt_status(status: str) -> str:
     )
 
 
+def _usd(value: float) -> str:
+    return f"${value:.4f}"
+
+
+def cost_table_lines(cost_report: dict) -> list[str]:
+    """The evidence summary's two tables: cost by the card on the page, and by trial or attempt with its split into
+    agent, judge, fixer and so on (services/cost_tables.py). Empty when nothing was recorded."""
+    cards = cost_report.get("by_card") or []
+    if not cards:
+        return []
+    lines = ["", "### Cost by card", "", "| Card | Calls | Cost (USD) | Share |", "|---|---|---|---|"]
+    for c in cards:
+        lines.append(f"| {c['card']} | {c['calls']} | {_usd(c['cost_usd'])} | {c['share'] * 100:.0f}% |")
+    lines.append(f"| **Total** | {sum(c['calls'] for c in cards)} | {_usd(cost_report['total_usd'])} | 100% |")
+    trials = cost_report.get("by_trial") or []
+    if trials:
+        lines += ["", "### Cost by trial", "", "| Card | Trial | Calls | Cost (USD) | Of which |", "|---|---|---|---|---|"]
+        for t in trials:
+            split = ", ".join(f"{role} {_usd(v)}" for role, v in t["roles"].items())
+            lines.append(f"| {t['card']} | {t['label']} | {t['calls']} | {_usd(t['cost_usd'])} | {split} |")
+    return lines
+
+
 def build_cost_report(rows: list[LlmSpend]) -> dict:
     """Every recorded spend row for a submission, plus totals grouped by stage
     and by model and by stage+model. Fields a row was recorded without (older
@@ -1087,10 +1110,13 @@ def build_cost_report(rows: list[LlmSpend]) -> dict:
     by_model = _group(("model",), lambda r: (r.model,))
     by_stage_model = _group(("stage", "model"), lambda r: (r.stage, r.model))
 
+    tables = cost_tables.build(ordered)
     return {
         "currency": "USD",
         "total_usd": round(sum(r.cost_usd for r in ordered), 6),
         "n_records": len(ordered),
+        "by_card": tables["by_card"],
+        "by_trial": tables["by_trial"],
         "by_stage": by_stage,
         "by_model": by_model,
         "by_stage_and_model": by_stage_model,
@@ -1114,6 +1140,7 @@ def build_cost_report(rows: list[LlmSpend]) -> dict:
             for r in ordered
         ],
         "notes": [
+            *tables["notes"],
             "Agent trials, the cheat trial and its check, Failure Analysis and Rubric Check "
             "report cost from Harbor; evaluator runs report no token counts, so those are null.",
             "Judge calls (Sufficiency, Review Report) are priced from token usage; a model not "
@@ -1534,6 +1561,7 @@ def build_summary_markdown(
         + (f"${total_cost_usd:.4f}" if total_cost_usd is not None else "not recorded"),
     ]
     if cost_report and cost_report["records"]:
+        lines += cost_table_lines(cost_report)
         lines += ["", "| Stage | Model | Calls | Cost (USD) |", "|---|---|---|---|"]
         for g in sorted(cost_report["by_stage_and_model"], key=lambda g: g["stage"]):
             lines.append(f"| {g['stage']} | {g['model']} | {g['calls']} | ${g['cost_usd']:.4f} |")

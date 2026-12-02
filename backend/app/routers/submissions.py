@@ -13,7 +13,7 @@ from app.config import get_settings
 from app.db import get_db
 from app.models import LlmSpend, Run, Submission
 from app.schemas import SubmissionListItem, SubmissionSchema, UploadResponse
-from app.services import ai_audit, budget, evidence_package, generators, redaction, grader_isolation, solution_variants, submission_diff, submission_service, task_runner, versioning, versions
+from app.services import ai_audit, budget, cost_tables, evidence_package, generators, redaction, grader_isolation, solution_variants, submission_diff, submission_service, task_runner, versioning, versions
 from app.workers import task_queue
 
 router = APIRouter()
@@ -1114,6 +1114,16 @@ def get_evidence_zip(submission_id: str, db: Session = Depends(get_db)) -> Respo
         media_type="application/zip",
         headers={"Content-Disposition": f'attachment; filename="{submission_id}-evidence.zip"'},
     )
+
+
+@router.get("/submissions/{submission_id}/cost")
+def get_cost_tables(submission_id: str, db: Session = Depends(get_db)) -> dict:
+    """What this submission has cost so far, by the cards on the page and by trial (services/cost_tables.py). The
+    per-call list stays in the evidence download."""
+    if db.get(Submission, submission_id) is None:
+        raise HTTPException(status_code=404, detail="submission not found")
+    rows = db.query(LlmSpend).filter_by(submission_id=submission_id).all()
+    return cost_tables.build(rows)
 
 
 @router.get("/submissions/{submission_id}/evidence")

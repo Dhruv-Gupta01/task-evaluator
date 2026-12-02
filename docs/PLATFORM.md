@@ -180,6 +180,14 @@ attacker.
   redacted the same way. Links are not followed; agent artifacts and task copies are left out; a file over
   25 MB is listed in `not-included.txt`. The zip holds hidden tests' output, so do not share it with anyone
   attempting the task.
+- **Cost by card and by trial**: the Cost card at the bottom of the submission page, and a small figure on each
+  card's header, show what this submission has spent so far (`GET /submissions/{id}/cost`). The card has one row per
+  card that spent anything (calls, cost, share, and the split into agent, judge, fixer, check or analysis) and, under
+  "By trial and attempt", one row per agent trial, cheat trial, Tier 1 attempt and Tier 2 run, with the cost not tied
+  to one trial on its own row. The evidence summary prints the same two tables ("Cost by card", "Cost by trial") and
+  the evidence JSON carries them as `cost.by_card` and `cost.by_trial`, next to the per-call `records` and the old
+  per-stage and per-model totals. Evidence-set trials sit on Run Agent Trials. Spend recorded before roles were labelled
+  shows as "model call".
 - **Budget and versions**: `GET /budget` shows this month's spend; the page header shows the Harbor and Reward
   Kit versions and warns when Harbor is not the tested 0.26.0.
 
@@ -495,7 +503,7 @@ background work and return at once; the page polls `GET /submissions/{id}`.
 | Step 3 | `POST /sufficiency?runs=`, `/edge-cases?probe=&probe_covered=`, `/rubric-check?rubric=`, `/variant-probe`, `/weak-probe`, `/tier0?repeats=&harbor=`, `/tier1`, `/tier2`, `/tiers`, `/cheat-trial` |
 | Agent trials | `POST /agent-trials?n=&append=&model=&reasoning_effort=&max_cost_usd=&cost_mode=` (`agent`, if sent, must be `terminus-2`), `/evidence-set?which=&second=&model=&second_model=&max_cost_usd=`, `/agent-rubric` |
 | After | `POST /regrade?kind=&source=&classify=`, `/failure-analysis?rubric=`, `/review-report` |
-| Other | `POST /idea-review`, `GET /idea-reviews`, `GET /agents`, `GET /agent-models`, `GET /budget`, `GET /versions` |
+| Other | `POST /idea-review`, `GET /idea-reviews`, `GET /agents`, `GET /agent-models`, `GET /budget`, `GET /versions`, `GET /submissions/{id}/cost` |
 
 (Stage paths are under `/submissions/{id}`.)
 

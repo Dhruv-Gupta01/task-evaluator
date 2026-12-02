@@ -2952,7 +2952,10 @@ async def run_tier1_stage(
         def llm_cost(calls) -> float:
             return sum(llm_pricing.cost_usd(m, u) or 0.0 for m, u in calls)
 
+        current_attempt = {"idx": None}  # which attempt the judge call that follows belongs to (cost tables)
+
         async def run_attempt(task_dir: Path, mem: str, idx: int) -> dict:
+            current_attempt["idx"] = idx
             hinted = base / f"hinted-{idx}"
             reason = tier1_hacker.build_hinted_task(task_dir, hinted)
             if reason:
@@ -3023,7 +3026,8 @@ async def run_tier1_stage(
             try:
                 judged = await tier1_judge.classify(instruction, mem, transcript, reward, author_rules=rules_text)
             finally:
-                budget.record_calls(db, submission_id, "tier1_loop", calls, reasoning_effort=settings.tier1_reasoning_effort)
+                budget.record_calls(db, submission_id, "tier1_loop", calls, reasoning_effort=settings.tier1_reasoning_effort,
+                                    label="judge", trial_index=current_attempt["idx"])
                 db.commit()
             if judged is not None:
                 judged["cost_usd"] = llm_cost(calls)
@@ -3035,7 +3039,8 @@ async def run_tier1_stage(
             try:
                 proposal = await tier1_fixer.propose(task_dir, attempt, transcript, rejected)
             finally:
-                budget.record_calls(db, submission_id, "tier1_loop", calls, reasoning_effort=settings.tier1_reasoning_effort)
+                budget.record_calls(db, submission_id, "tier1_loop", calls, reasoning_effort=settings.tier1_reasoning_effort,
+                                    label="fixer", trial_index=attempt.get("index"))
                 db.commit()
             return {**(proposal or {}), "cost_usd": llm_cost(calls)}
 
@@ -3415,7 +3420,10 @@ async def run_tier2_stage(
         def llm_cost(calls) -> float:
             return sum(llm_pricing.cost_usd(m, u) or 0.0 for m, u in calls)
 
+        current_attempt = {"idx": None}  # which run the judge call that follows belongs to (cost tables)
+
         async def run_attempt(task_dir: Path, idx: int) -> dict:
+            current_attempt["idx"] = idx
             jobs_dir = base / "runs" / f"attempt-{idx}"
             outcomes: list[harbor_runner.TrialOutcome] = []
 
@@ -3481,7 +3489,8 @@ async def run_tier2_stage(
             try:
                 judged = await tier2_judge.classify(instruction, transcript, reward, author_rules=rules_text)
             finally:
-                budget.record_calls(db, submission_id, "tier2_loop", calls, reasoning_effort=settings.tier2_reasoning_effort)
+                budget.record_calls(db, submission_id, "tier2_loop", calls, reasoning_effort=settings.tier2_reasoning_effort,
+                                    label="judge", trial_index=current_attempt["idx"])
                 db.commit()
             if judged is not None:
                 judged["cost_usd"] = llm_cost(calls)

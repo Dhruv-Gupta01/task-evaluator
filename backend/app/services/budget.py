@@ -96,10 +96,14 @@ def record_calls(
     stage: str,
     calls: list[tuple[str, Usage]],
     reasoning_effort: str | None = None,
+    *,
+    label: str | None = None,
+    trial_index: int | None = None,
 ) -> None:
     """Record collected judge calls. A model without a known price is still
     recorded (cost 0, flagged in `detail`) so the cost report shows the call
-    happened instead of silently omitting it."""
+    happened instead of silently omitting it. `label` says what the calls were for ("judge", "fixer") and
+    `trial_index` which trial or attempt they belong to, so the cost tables can split a Tier attempt."""
     for i, (model, usage) in enumerate(calls, start=1):
         cost = pricing.cost_usd(model, usage)
         record(
@@ -113,7 +117,8 @@ def record_calls(
             usage.output_tokens,
             agent="direct API call",
             reasoning_effort=reasoning_effort,
-            detail=f"call {i}" + ("" if cost is not None else " (model not in price table; cost not computed)"),
+            trial_index=trial_index,
+            detail=(f"{label} " if label else "") + f"call {i}" + ("" if cost is not None else " (model not in price table; cost not computed)"),
             n_cache_write_tokens=usage.cache_write_tokens,
         )
 

@@ -22,6 +22,7 @@ import {
   type TbStaticCheckReport,
   type VendorInfo,
   type WebUse,
+  type CostTables,
   type CheatPatterns,
   type AuthorRulesMeta,
   type AiDetectionReport,
@@ -124,6 +125,9 @@ function SubmissionDetail() {
   });
 
   const invalidate = () => qc.invalidateQueries({ queryKey: ["submission", id] });
+
+  // What each card and trial has cost so far (the Cost card at the end; every card also shows its own figure).
+  const { data: cost } = useCost(id);
 
   // Reward Kit: the Harbor version in use against what its Worker needs, and the version recorded.
   const { data: versions } = useQuery({
@@ -1934,8 +1938,126 @@ function SubmissionDetail() {
         {data.result_warnings && data.result_warnings.length > 0 && (
           <ResultsReview warnings={data.result_warnings} />
         )}
+
+        <CostCard cost={cost} />
       </div>
     </PageShell>
+  );
+}
+
+// One shared query: every card reads the same cached result, so this is a single request per poll.
+function useCost(id: string) {
+  return useQuery({
+    queryKey: ["cost", id],
+    queryFn: () => api.getCost(id),
+    refetchInterval: 8000,
+  });
+}
+
+const usd = (v: number) => `$${v.toFixed(v >= 1 ? 2 : 4)}`;
+
+function RoleSplit({ roles }: { roles: Record<string, number> }) {
+  const parts = Object.entries(roles);
+  if (parts.length === 0) return null;
+  return <>{parts.map(([role, v]) => `${role} ${usd(v)}`).join(", ")}</>;
+}
+
+// Cost by card and by trial (backend services/cost_tables.py): the same two tables as the evidence summary.
+function CostCard({ cost }: { cost?: CostTables }) {
+  if (!cost || cost.by_card.length === 0) {
+    return (
+      <div
+        className="rounded-md border border-border p-3 text-sm md:col-span-2"
+        data-testid="cost-card"
+      >
+        <div className="font-medium">Cost</div>
+        <div className="text-xs text-muted-foreground">
+          Nothing recorded yet. Agent trials, Tiers 1 and 2, the judges and the evaluators add their
+          spend here as they finish.
+        </div>
+      </div>
+    );
+  }
+  return (
+    <div
+      className="space-y-3 rounded-md border border-border p-3 text-sm md:col-span-2"
+      data-testid="cost-card"
+    >
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <div className="font-medium">Cost</div>
+        <div className="text-xs text-muted-foreground">
+          Recorded LLM spend for this submission:{" "}
+          <span className="font-mono text-foreground">{usd(cost.total_usd)}</span>
+        </div>
+      </div>
+      <table className="w-full text-xs">
+        <thead>
+          <tr className="text-left text-muted-foreground">
+            <th className="py-1 pr-3 font-normal">Card</th>
+            <th className="py-1 pr-3 text-right font-normal">Calls</th>
+            <th className="py-1 pr-3 text-right font-normal">Cost</th>
+            <th className="py-1 pr-3 text-right font-normal">Share</th>
+            <th className="py-1 font-normal">Of which</th>
+          </tr>
+        </thead>
+        <tbody>
+          {cost.by_card.map((c) => (
+            <tr key={c.card} className="border-t border-border">
+              <td className="py-1 pr-3">{c.card}</td>
+              <td className="py-1 pr-3 text-right font-mono">{c.calls}</td>
+              <td className="py-1 pr-3 text-right font-mono">{usd(c.cost_usd)}</td>
+              <td className="py-1 pr-3 text-right font-mono">{Math.round(c.share * 100)}%</td>
+              <td className="py-1 text-muted-foreground">
+                <RoleSplit roles={c.roles} />
+              </td>
+            </tr>
+          ))}
+          <tr className="border-t border-border font-medium">
+            <td className="py-1 pr-3">Total</td>
+            <td className="py-1 pr-3 text-right font-mono">
+              {cost.by_card.reduce((n, c) => n + c.calls, 0)}
+            </td>
+            <td className="py-1 pr-3 text-right font-mono">{usd(cost.total_usd)}</td>
+            <td className="py-1 pr-3 text-right font-mono">100%</td>
+            <td />
+          </tr>
+        </tbody>
+      </table>
+      {cost.by_trial.length > 0 && (
+        <details>
+          <summary className="cursor-pointer text-xs text-muted-foreground">
+            By trial and attempt ({cost.by_trial.length} rows)
+          </summary>
+          <table className="mt-2 w-full text-xs">
+            <thead>
+              <tr className="text-left text-muted-foreground">
+                <th className="py-1 pr-3 font-normal">Card</th>
+                <th className="py-1 pr-3 font-normal">Trial</th>
+                <th className="py-1 pr-3 text-right font-normal">Calls</th>
+                <th className="py-1 pr-3 text-right font-normal">Cost</th>
+                <th className="py-1 font-normal">Of which</th>
+              </tr>
+            </thead>
+            <tbody>
+              {cost.by_trial.map((t) => (
+                <tr key={`${t.card}-${t.trial ?? "none"}`} className="border-t border-border">
+                  <td className="py-1 pr-3">{t.card}</td>
+                  <td className="py-1 pr-3">{t.label}</td>
+                  <td className="py-1 pr-3 text-right font-mono">{t.calls}</td>
+                  <td className="py-1 pr-3 text-right font-mono">{usd(t.cost_usd)}</td>
+                  <td className="py-1 text-muted-foreground">
+                    <RoleSplit roles={t.roles} />
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </details>
+      )}
+      <div className="text-xs text-muted-foreground">
+        {cost.notes.join(" ")} The evidence download has every call.
+      </div>
+    </div>
   );
 }
 
@@ -3805,6 +3927,9 @@ function StageCard({
   wide?: boolean;
   children: React.ReactNode;
 }) {
+  const { id } = Route.useParams();
+  const { data: cost } = useCost(id);
+  const spent = cost?.by_card.find((c) => c.card === title)?.cost_usd;
   return (
     <div
       className={`flex flex-col gap-3 rounded-lg border border-border bg-card p-4${wide ? " md:col-span-2" : ""}`}
@@ -3815,6 +3940,15 @@ function StageCard({
           <p className="text-xs text-muted-foreground">{description}</p>
         </div>
         <div className="flex items-center gap-2">
+          {spent != null && (
+            <span
+              className="font-mono text-xs text-muted-foreground"
+              title="Recorded LLM spend on this card so far"
+              data-testid="card-cost"
+            >
+              {usd(spent)}
+            </span>
+          )}
           {reward != null && (
             <span className="rounded bg-muted px-2 py-0.5 font-mono text-xs">
               reward {reward}

@@ -144,6 +144,9 @@ template: [`docs/submission-judge.md`](submission-judge.md).
   Home-directory usernames in paths and secrets (keys this machine holds, key-shaped strings,
   `NAME_API_KEY=value`) are redacted; `secret_redactions` counts what was removed.
 - **Budget guard**: caps priced LLM spend per UTC month and per agent run (section 5).
+- **Cost by card and by trial**: a Cost card on the submission page and a figure on every card show what the
+  submission has spent, split by card, by trial or attempt, and by role (agent, judge, fixer); the evidence summary
+  and JSON carry the same tables.
 
 The README has a longer table of the same stages with the extra detail added in 4.0, 4.1 and 5.0.
 ### Additions on this branch (`harbor-5.0-reward-kit-tiers`)
