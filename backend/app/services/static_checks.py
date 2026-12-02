@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from app.services.hygiene_checks import _own_files, run_hygiene_checks
+from app.services import author_rules
 from app.services.agent_user_checks import check_agent_user
 from app.services.pinning_checks import check_hf_revisions, check_licences_and_size, check_toolchain_pinning
 from app.services.grader_rules import check_grader_rules
@@ -475,5 +476,6 @@ def run_static_checks(task_root: Path, other_canaries: dict[str, list[str]] | No
         report.add("check_grader_rules", "info", f"check could not run: {type(exc).__name__}")
     _hashed_answers(task_root, report)
     _oracle_solutions(task_root, report)
+    author_rules.check(task_root, report)
     _toml_format(task_root, report)
     return report

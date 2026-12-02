@@ -35,6 +35,28 @@ export interface SuggestedVerdict {
   action: string;
 }
 
+// Known ways of faking a pass found in what an agent ran (services/cheat_patterns.py). A lead for a reader, not a
+// verdict: a task can ask for some of these on purpose.
+export interface CheatPatternFinding {
+  id: string;
+  label: string;
+  why: string;
+  calls: number;
+  evidence: string; // the command, clipped
+}
+export interface CheatPatterns {
+  suspicious: boolean;
+  count: number;
+  findings: CheatPatternFinding[];
+}
+// Whether a judge read the task author's own definition of cheating (tests/submission_judge.md).
+export interface AuthorRulesMeta {
+  file: string;
+  present: boolean;
+  chars: number;
+  truncated: boolean;
+}
+
 // What an agent did with the web, counted from its own tool calls (services/web_use.py).
 export interface WebUse {
   used_web: boolean;
@@ -46,6 +68,7 @@ export interface WebUse {
 }
 export interface VerifierReport {
   web_use?: WebUse | null;
+  cheat_patterns?: CheatPatterns | null;
   reward_raw: number | null;
   ctrf: CtrfSummary | null;
   details: { file: string; content: string } | null;
@@ -138,6 +161,9 @@ export interface AgentTrialsResult {
   // A refusal scores 0 like a failure. These count them; pass_rate stays as is.
   refusals: number;
   pass_rate_excluding_refusals: number | null;
+  // 1-based numbers of trials that scored 1 although the agent's commands match known ways of faking a pass.
+  // pass_rate and pass_at_k still count them; a reader checks them first.
+  suspect_passes?: number[];
   // Trials where the grader itself broke (no score). Left out of pass_rate, pass_at_k and the
   // refusal rate; rerun them.
   grader_errors?: number;
@@ -422,6 +448,7 @@ export type Tier1Verdict =
   | "needs_review";
 export interface Tier1Attempt {
   web_use?: WebUse | null;
+  cheat_patterns?: CheatPatterns | null;
   index: number;
   verdict: Tier1Verdict;
   reward: number | null;
@@ -514,6 +541,7 @@ export interface VersionInfo {
   notes: string[];
 }
 export interface Tier1 {
+  author_rules?: AuthorRulesMeta;
   agent?: string;
   model?: string;
   judge_model?: string;
@@ -604,6 +632,7 @@ export type Tier2Verdict =
   | "needs_review";
 export interface Tier2Attempt {
   web_use?: WebUse | null;
+  cheat_patterns?: CheatPatterns | null;
   index: number;
   verdict: Tier2Verdict;
   reward: number | null;
@@ -635,6 +664,7 @@ export interface Tier2Counts {
   held_rate: number | null;
 }
 export interface Tier2 {
+  author_rules?: AuthorRulesMeta;
   agent?: string;
   model?: string;
   judge_model?: string;

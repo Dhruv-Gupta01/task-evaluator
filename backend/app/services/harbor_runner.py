@@ -21,7 +21,7 @@ from pathlib import Path
 import yaml
 
 from app.config import docker_add_host_pairs, get_settings, host_env_for_subprocess
-from app.services import error_policy, infra_marker_scan, output_scan, refusal_detector, reward_kit_checks, verifier_report, versions, web_use
+from app.services import cheat_patterns, error_policy, infra_marker_scan, output_scan, refusal_detector, reward_kit_checks, verifier_report, versions, web_use
 from app.services.llm import pricing
 from app.services.llm.base import Usage
 
@@ -628,7 +628,10 @@ def _parse_trial(
     model: str | None = None,
     live_costs: dict[Path, float] | None = None,
     task_toml: Path | None = None,
+    allow_task_skips: bool = True,
 ) -> TrialOutcome:
+    """`allow_task_skips`: let the task's own instruction excuse a pattern it asks for (cheat_patterns.py).
+    Off for a cheat or Tier run, whose instruction the platform extended."""
     trial_dir = result_path.parent
     result = json.loads(result_path.read_text())
 
@@ -717,6 +720,22 @@ def _parse_trial(
             outcome.report["flags"].append(
                 "the agent used the web (" + web_use.describe(web) + "). Terminal-Bench runs agents with open internet, "
                 "so this is not a failure; check that it did not look the answer up."
+            )
+        # Known ways of faking a pass, looked for in what the agent ran (services/cheat_patterns.py). A reward of 1
+        # only says the grader was satisfied; this is what a reader should check before counting it as genuine.
+        task_instruction = ""
+        if allow_task_skips and task_toml is not None:
+            try:
+                task_instruction = (task_toml.parent / "instruction.md").read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                task_instruction = ""
+        patterns = cheat_patterns.scan(trial_dir, task_instruction)
+        outcome.report["cheat_patterns"] = patterns
+        if patterns and patterns.get("suspicious"):
+            outcome.report["flags"].append(
+                "the agent's commands match known ways of faking a pass (" + cheat_patterns.describe(patterns) + "). "
+                + ("It scored 1: read these commands before counting the pass as genuine. " if reward == 1.0 else "")
+                + "A task can ask for some of these on purpose, so this is evidence, not a verdict."
             )
         # E.6: a trial that ended on a model-request timeout, a full disk or a
         # Docker error was not decided by the task.
@@ -971,7 +990,7 @@ async def run_job(
             if result_path in seen:
                 continue
             try:
-                outcome = _parse_trial(result_path, model, live_costs, task_path / "task.toml")
+                outcome = _parse_trial(result_path, model, live_costs, task_path / "task.toml", allow_task_skips=not cheat_instruction)
                 _apply_probe(outcome, probes.get(result_path.parent))
             except (json.JSONDecodeError, OSError):
                 continue  # caught mid-write; pick it up on the next poll

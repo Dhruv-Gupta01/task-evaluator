@@ -43,6 +43,9 @@ class VerifierReport(BaseModel):
     # What the agent did with the web, from its own tool calls (services/web_use.py): {used_web, web_tool_calls,
     # fetches, installs, hosts, examples}; None when no trajectory could be read.
     web_use: dict | None = None
+    # Known ways of faking a pass found in what the agent ran (services/cheat_patterns.py): {suspicious, count,
+    # findings: [{id, label, why, calls, evidence}]}; None when no trajectory could be read.
+    cheat_patterns: dict | None = None
     checks: list[VerifierCheck] | None = None  # Reward Kit's per-check results, when the task writes them
     worker_error: bool = False  # the agent's own code failed while the grader ran it (a fair failure)
     # {reason, evidence} when the grader itself broke: no score, says nothing about the agent.
@@ -134,6 +137,9 @@ class AgentTrialsResult(BaseModel):
     # Finished trials per agent and model (read from each trial's harbor command), in first-seen order: an
     # evidence set appends trials of other models, so one pass rate can mix several.
     by_model: list["ModelCount"] = []
+    # Trials that scored 1 although the agent's commands match known ways of faking a pass (cheat_patterns.py):
+    # the trial numbers (1-based). They stay in pass_rate and pass_at_k, which are unchanged; a reader checks them.
+    suspect_passes: list[int] = []
 
 
 class ModelCount(BaseModel):

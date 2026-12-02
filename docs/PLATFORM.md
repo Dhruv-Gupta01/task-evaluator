@@ -55,6 +55,11 @@ A task is a zip with `task.toml`, `instruction.md`, `environment/Dockerfile`, `s
 
 `examples/smoke-task` meets all three.
 
+**Optional, and the most useful thing an author can add for the anti-cheat stages:** `tests/submission_judge.md`,
+your own definition of what counts as cheating for this task. The Tier 1 and Tier 2 judges apply it, the Sufficiency
+judge sees it apart from the tests, and the agent never does. Static Checks says when it is missing. Guide and
+template: [`docs/submission-judge.md`](submission-judge.md).
+
 **Versions.** A new upload of the same task is matched by `[task] name` without the `terminal-bench/` prefix
 (not the zip's file name). The Changes banner then says what kind of change it is (major: `instruction.md` or
 `environment/`; minor: `tests/`; patch: anything else), whether `[task] version` was bumped enough, what to
@@ -143,7 +148,7 @@ attacker.
 
 | Feature | What it does |
 |---|---|
-| **Run Agent Trials** | N real attempts with Terminus-2, the only agent; pick the model, reasoning level and an optional cost cap (whole run or per trial; amber warning under $3 per trial). A new run replaces earlier trials. |
+| **Run Agent Trials** | N real attempts with Terminus-2, the only agent; pick the model, reasoning level and an optional cost cap (whole run or per trial; amber warning under $3 per trial). A new run replaces earlier trials. A trial that scored 1 whose commands match a known way of faking a pass (a planted `conftest.py` hook, a written reward file, a program shadowing one the grader calls, a process left running, a look at the grader's files) is listed with the commands and its suggested verdict is "unclear", not "pass"; the pass rate is unchanged. |
 | **Reporting** | Pass rate with its 95% interval ("k of n passed"), pass@k for every k, a per-model breakdown when trials of several models are mixed, refusals and the pass rate without them, grader errors and trials with no valid reward (both left out of the pass rate and pass@k), and per trial: tests passed, raw reward, per-check results, time, memory, uid, tokens, cost, web use and flags. |
 | **Automatic retry** | A trial with no reward is retried once when Harbor's error policy says it is retryable or its log shows known infrastructure noise; never a cancelled trial, never a genuine 0. The original failure is kept in the logs. |
 | **Evidence sets** | Fixed recipes, appended after the existing trials. *Standard*: 3 trials of the agent and model picked on the card, then Failure Analysis on the TB rubric; tick a box to add 3 trials of a second model family with its own agent and model pickers (optional, off by default). *Cheap*: 2 trials of the small model from `.env`; if it passes, Results review warns (15.36). Each runs only from its own button. |

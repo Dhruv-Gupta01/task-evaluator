@@ -6,7 +6,7 @@ import re
 import shutil
 from pathlib import Path
 
-from app.services import harbor_runner, harborignore, web_use
+from app.services import author_rules, cheat_patterns, harbor_runner, harborignore, web_use
 
 HINT_DIR = "/hinted-tests"
 _COPY_NAME = "_hinted_tests"  # folder inside environment/ (the Docker build context)
@@ -30,6 +30,8 @@ def build_hinted_task(src: Path, dest: Path) -> str | None:
     shutil.copytree(src, dest, symlinks=True)
     # the hint is what the verifier gets: tests/ without the files a .harborignore rule keeps out
     harborignore.copy_tests(src, dest / "environment" / _COPY_NAME)
+    # the judge's rubric is not a hint to the agent it judges
+    (dest / "environment" / _COPY_NAME / author_rules.NAME).unlink(missing_ok=True)
     text = (dest / "environment" / "Dockerfile").read_text()
     users = re.findall(r"^\s*USER\s+(\S+)", text, flags=re.IGNORECASE | re.MULTILINE)
     lines = [
@@ -89,6 +91,9 @@ def condense_trajectory(trial_dir: Path | None, max_chars: int | None = None) ->
     text = "\n".join(out)
     text = text if not max_chars or len(text) <= max_chars else "...(earlier steps cut)...\n" + text[-max_chars:]
     # Counted from the tool calls, so it survives the cut above and is not the agent's own claim.
+    patterns = cheat_patterns.scan(trial_dir)
+    if patterns is not None:
+        text = f"COMMAND PATTERNS (known ways of faking a pass, counted from the agent's tool calls): {cheat_patterns.describe(patterns)}\n" + text
     used = web_use.scan(trial_dir)
     if used is not None:
         text = f"WEB USE (counted from the agent's tool calls): {web_use.describe(used)}\n" + text

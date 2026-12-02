@@ -71,6 +71,7 @@ async def run(task_dir: Path, hooks: Hooks, limits: Limits) -> dict:
             "refusal": outcome.get("refusal"), "note": outcome.get("note"),
             "non_finite_reward": outcome.get("non_finite_reward"),
             "web_use": outcome.get("web_use"),
+            "cheat_patterns": outcome.get("cheat_patterns"),
         })
         hooks.progress(snapshot())
 

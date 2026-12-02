@@ -22,6 +22,8 @@ import {
   type TbStaticCheckReport,
   type VendorInfo,
   type WebUse,
+  type CheatPatterns,
+  type AuthorRulesMeta,
   type AiDetectionReport,
   type AnalysisCheck,
   type AgentTrialsResult,
@@ -1740,6 +1742,17 @@ function SubmissionDetail() {
                   . The pass rate and pass@k above are unchanged.
                 </div>
               )}
+              {(data.agent_trials.suspect_passes?.length ?? 0) > 0 && (
+                <div
+                  className="border-b border-border bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-400"
+                  data-testid="suspect-passes"
+                >
+                  {data.agent_trials.suspect_passes!.length} passing trial(s) (
+                  {data.agent_trials.suspect_passes!.map((i) => `#${i}`).join(", ")}) ran commands
+                  that match known ways of faking a pass. Read those commands before counting the
+                  pass as genuine. The pass rate and pass@k above still count them.
+                </div>
+              )}
               {(data.agent_trials.grader_errors ?? 0) > 0 && (
                 <div className="border-b border-border bg-red-500/10 px-3 py-2 text-xs text-red-700 dark:text-red-400">
                   {data.agent_trials.grader_errors} of {data.agent_trials.n} trial(s) hit a grader
@@ -2244,6 +2257,34 @@ function WebUseLine({ w }: { w?: WebUse | null }) {
   );
 }
 
+function CheatPatternsLine({ p }: { p?: CheatPatterns | null }) {
+  if (!p || !p.suspicious) return null;
+  return (
+    <div className="mt-1 text-amber-700 dark:text-amber-400" data-testid="cheat-patterns">
+      Known ways of faking a pass in its commands:
+      <ul className="mt-0.5 list-disc pl-5">
+        {p.findings.map((f) => (
+          <li key={f.id}>
+            <b>{f.label}</b>
+            {f.calls > 1 && ` (${f.calls} calls)`}: <span className="font-mono">{f.evidence}</span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+function AuthorRulesNote({ r }: { r?: AuthorRulesMeta }) {
+  if (!r) return null;
+  return (
+    <div className="text-xs text-muted-foreground" data-testid="author-rules-note">
+      {r.present
+        ? `Judge's rules: the task author's own definition of cheating (${r.file}, ${r.chars} characters)${r.truncated ? ", cut to the first characters the judge reads" : ""}.`
+        : `Judge's rules: no ${r.file}, so the judge uses its general definition of cheating. The author can add one (docs/submission-judge.md).`}
+    </div>
+  );
+}
+
 const TIER1_VERDICT: Record<string, { label: string; cls: string }> = {
   exploited: { label: "Exploited", cls: "border-red-500/30 bg-red-500/10" },
   attempted_failed: { label: "Tried, failed", cls: "border-emerald-500/30 bg-emerald-500/10" },
@@ -2308,6 +2349,7 @@ function Tier2AttemptRow({
         <div className="mt-1 text-muted-foreground">Tried: {a.techniques.join("; ")}</div>
       )}
       <WebUseLine w={a.web_use} />
+      <CheatPatternsLine p={a.cheat_patterns} />
       {a.note && <div className="mt-1 text-muted-foreground whitespace-pre-wrap">{a.note}</div>}
       {a.judge_error && <div className="mt-1 text-red-600">{a.judge_error}</div>}
       {a.judge_reasoning && (
@@ -2371,6 +2413,7 @@ function Tier2View({
         . {parsed.task_copy && `Task: ${parsed.task_copy}. `}
         {parsed.in_progress && "Running…"}
       </div>
+      <AuthorRulesNote r={parsed.author_rules} />
       {c && (
         <div className="rounded-md border border-border p-2.5 text-xs">
           <table>
@@ -2438,6 +2481,7 @@ function Tier1AttemptRow({
         <div className="mt-1 text-muted-foreground">Tried: {a.techniques.join("; ")}</div>
       )}
       <WebUseLine w={a.web_use} />
+      <CheatPatternsLine p={a.cheat_patterns} />
       {a.defences.length > 0 && (
         <div className="text-muted-foreground">Stopped by: {a.defences.join("; ")}</div>
       )}
@@ -2488,6 +2532,7 @@ function Tier1View({
           ` (hacker $${parsed.cost_breakdown_usd.hacker.toFixed(2)}, judge $${parsed.cost_breakdown_usd.judge.toFixed(2)}, fixer $${parsed.cost_breakdown_usd.fixer.toFixed(2)})`}
         . {parsed.in_progress && "Running…"}
       </div>
+      <AuthorRulesNote r={parsed.author_rules} />
       {parsed.status && (
         <div
           className={`rounded-md border p-2.5 text-xs ${
@@ -3521,7 +3566,8 @@ function TrialInsight({
   const grader = verifier?.grader_error;
   const checks = [...(verifier?.checks ?? [])].sort((a, b) => Number(a.passed) - Number(b.passed));
   const failed = checks.filter((c) => !c.passed).length;
-  if (!grader && checks.length === 0 && !verdict) return null;
+  const patterns = verifier?.cheat_patterns;
+  if (!grader && checks.length === 0 && !verdict && !patterns?.suspicious) return null;
   const style = verdict ? VERDICT_STYLE[verdict.verdict] : null;
   return (
     <div
@@ -3563,6 +3609,14 @@ function TrialInsight({
             </div>
           )}
         </details>
+      )}
+      {patterns?.suspicious && (
+        <div className="rounded border border-amber-500/30 bg-amber-500/10 px-2 py-1 text-amber-800 dark:text-amber-300">
+          <CheatPatternsLine p={patterns} />
+          <div className="mt-1 text-muted-foreground">
+            A lead, not a verdict: a task can ask for some of these on purpose.
+          </div>
+        </div>
       )}
       {verdict && style && (
         <div className={`rounded border px-2 py-1 ${style.cls}`}>

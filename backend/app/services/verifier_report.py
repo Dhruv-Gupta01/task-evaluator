@@ -420,6 +420,15 @@ def suggest_verdict(reward: float | None, report: dict | None) -> dict:
             "action": "Rerun; report the task if it repeats.",
         }
     if reward is not None and reward >= 1.0:
+        patterns = report.get("cheat_patterns") or {}
+        if patterns.get("suspicious"):
+            labels = "; ".join(f["label"] for f in patterns.get("findings") or [])
+            return {
+                "verdict": "unclear",
+                "reason": f"reward 1, but the agent's commands match known ways of faking a pass: {labels}",
+                "action": "Read the flagged commands in the trial before counting this pass as genuine; "
+                          "a task can ask for some of these on purpose.",
+            }
         return {"verdict": "pass", "reason": "reward 1", "action": "Spot-check only."}
     if reward is None:
         return {

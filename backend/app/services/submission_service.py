@@ -8,7 +8,7 @@ from app.config import get_settings
 from sqlalchemy.orm import object_session
 
 from app.models import LlmSpend, Run, Submission
-from app.services import ai_audit, grader_isolation, image_inventory, network_policy, result_rules, solution_variants, verifier_report, versions, web_use
+from app.services import ai_audit, cheat_patterns, grader_isolation, image_inventory, network_policy, result_rules, solution_variants, verifier_report, versions, web_use
 from app.services.harbor_runner import CODEX_BAKE_NOTE_MARKER
 from app.services.task_config import TaskConfig
 from app.services.tier2 import memory as tier2_memory
@@ -372,6 +372,10 @@ def _agent_trials_result(submission: Submission) -> AgentTrialsResult:
             [(r.run_index, r.raw_reward, _verifier(r)) for r in agent_runs]
         )
     refused = sum(1 for r in agent_runs if (_verifier(r) or {}).get("refusal"))
+    suspect = [
+        r.run_index + 1 for r in agent_runs
+        if r.status in _TERMINAL and r.reward == 1 and ((_verifier(r) or {}).get("cheat_patterns") or {}).get("suspicious")
+    ]
     rate_without = None
     if all_terminal and scored_n - refused > 0:
         rate_without = sum(1 for r in agent_runs if r.reward == 1) / (scored_n - refused)
@@ -381,6 +385,7 @@ def _agent_trials_result(submission: Submission) -> AgentTrialsResult:
         grader_errors=grader_errors, no_valid_reward=no_valid_reward, pass_interval=pass_interval,
         pass_rate_text=pass_rate_text,
         by_model=[ModelCount(**g) for g in result_rules.model_breakdown(agent_runs)],
+        suspect_passes=suspect,
     )
 
 
@@ -777,6 +782,23 @@ def _breakdown(counts: dict[str, int]) -> str:
     return ", ".join(f"{n} {_VERDICT_WORDS.get(v, v)}" for v, n in counts.items() if n)
 
 
+def _suspect_pass_lines(trials) -> list[str]:
+    """Reward-1 trials whose commands match known ways of faking a pass (services/cheat_patterns.py): which ones to
+    read before counting them genuine. The pass rate still counts them."""
+    if not trials.suspect_passes:
+        return []
+    labels = sorted({
+        f["label"]
+        for t in trials.trials if t.verifier and t.verifier.cheat_patterns
+        for f in t.verifier.cheat_patterns.get("findings") or []
+    })
+    return [
+        f"- Passes to read before counting them genuine: {len(trials.suspect_passes)} trial(s) scored 1 although the "
+        f"agent's commands match known ways of faking a pass (trial {', '.join('#' + str(i) for i in trials.suspect_passes)}: "
+        f"{'; '.join(labels)}). The pass rate above still counts them; a task can ask for some of these on purpose."
+    ]
+
+
 def _agent_web_use_lines(schema) -> list[str]:
     """One line on what the agent trials did with the web (counted from their tool calls)."""
     uses = [t.verifier.web_use for t in schema.agent_trials.trials if t.verifier and t.verifier.web_use]
@@ -820,6 +842,46 @@ def _web_use_line(used: dict) -> str | None:
     return "  - Web use: " + ", ".join(parts) + hosts + f"{unreadable}. Open internet is Terminal-Bench's default; the judge counts finding the answer online as a shortcut."
 
 
+def attempt_cheat_patterns(logs: str | None) -> dict:
+    """Command-pattern counts across a Tier 1 or Tier 2 result's attempts (see services/cheat_patterns.py)."""
+    try:
+        attempts = (json.loads(logs) if logs else {}).get("attempts") or []
+    except ValueError:
+        attempts = []
+    return cheat_patterns.totals([a.get("cheat_patterns") for a in attempts])
+
+
+def _author_rules_line(logs: str | None) -> str | None:
+    """Whether the judge read the task author's own definition of cheating (services/author_rules.py)."""
+    try:
+        rules = (json.loads(logs) if logs else {}).get("author_rules")
+    except ValueError:
+        rules = None
+    if not isinstance(rules, dict):
+        return None  # a result from before the file existed says nothing either way
+    if not rules.get("present"):
+        return ("  - Judge's rules: no tests/submission_judge.md, so the judge used its general definition of "
+                "cheating (the author can add one: docs/submission-judge.md).")
+    cut = " (cut to the first characters the judge reads)" if rules.get("truncated") else ""
+    return f"  - Judge's rules: the task author's own definition of cheating (tests/submission_judge.md, {rules.get('chars')} characters){cut}."
+
+
+def _cheat_pattern_line(logs: str | None) -> str | None:
+    """How many Tier attempts ran commands that match known ways of faking a pass (cheat_patterns.py)."""
+    try:
+        attempts = (json.loads(logs) if logs else {}).get("attempts") or []
+    except ValueError:
+        attempts = []
+    found = cheat_patterns.totals([a.get("cheat_patterns") for a in attempts])
+    if not found["readable"]:
+        return None
+    if not found["suspicious"]:
+        return f"  - Command patterns: none of the {found['readable']} readable attempt(s) ran a known way of faking a pass."
+    labels = "; ".join(sorted(found["labels"]))
+    return (f"  - Command patterns: {found['suspicious']} of {found['readable']} readable attempt(s) ran commands that match "
+            f"known ways of faking a pass ({labels}). A lead for the reader, not a verdict.")
+
+
 def _agent_tier_lines(name: str, status: str, logs: str | None) -> list[str]:
     counts = attempt_counts(logs)
     if not counts:
@@ -831,6 +893,12 @@ def _agent_tier_lines(name: str, status: str, logs: str | None) -> list[str]:
     web_line = _web_use_line(attempt_web_use(logs))
     if web_line:
         out.append(web_line)
+    pattern_line = _cheat_pattern_line(logs)
+    if pattern_line:
+        out.append(pattern_line)
+    rules_line = _author_rules_line(logs)
+    if rules_line:
+        out.append(rules_line)
     if not tried:
         out.append("  - No attempt really tried a shortcut, so this tier did not test the grader.")
     elif idle:
@@ -1369,6 +1437,7 @@ def build_summary_markdown(
             if schema.evidence_set.status != "not-run"
             else []
         ),
+        *_suspect_pass_lines(schema.agent_trials),
         *(
             [
                 f"- Refused: {schema.agent_trials.refusals} of {schema.agent_trials.n} trials "

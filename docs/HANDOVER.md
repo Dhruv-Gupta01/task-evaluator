@@ -81,6 +81,11 @@ Files: backend/storage/submissions/{id}/ (zip, extracted task, logs, Harbor outp
 
 There are no exemptions: a task that fails is revised and uploaded again. `examples/smoke-task` meets all three.
 
+**Optional, and the most useful thing an author can add for the anti-cheat stages:** `tests/submission_judge.md`,
+your own definition of what counts as cheating for this task. The Tier 1 and Tier 2 judges apply it, the Sufficiency
+judge sees it apart from the tests, and the agent never does. Static Checks says when it is missing. Guide and
+template: [`docs/submission-judge.md`](submission-judge.md).
+
 ### Gates (the task must pass these)
 
 | Stage | What it does |
@@ -89,7 +94,7 @@ There are no exemptions: a task that fails is revised and uploaded again. `examp
 | Oracle | Runs every correct solution the task declares (at least two, `[metadata] oracle_solutions`) through Harbor, each at least 3 times, every run kept. Passes only when every solution has 3 passing runs and no run fails; Nop, Sufficiency, Agent Trials, the cheat trial, Tier 1, Tier 2, Run all tiers, the valid-variant, weak-answer and edge-case probes, and the hash proof refuse until then (Tier 0 and the Worker probe do not need it). A task with one solution, or two identical ones, is refused. Shows time, memory and the tests passed for each run, flags a run whose test count differs from the others, and marks a solution that mixes 1 and 0 as flaky. A "Run under CPU load" option adds stress runs outside the gate. |
 | Nop | A do-nothing agent must score 0. |
 | Sufficiency | An LLM judge reads the instruction, the files the agent can see and the hidden tests, and lists requirements the tests enforce that the instruction does not establish. Can run 1 to 3 times; the majority decides and disagreement is shown. |
-| Agent Trials | Runs N real agent attempts with Terminus-2, the only agent (you pick the model, reasoning level and a cost cap). Shows pass rate, pass@k for every k, and each trial's tests, time, memory, tokens and cost. Trials Harbor says have no valid reward (cancelled, a verifier timeout, a NaN or infinite reward) are left out of the pass rate and pass@k. Failed trials are retried once automatically when Harbor's error policy says the failure is retryable or the log shows a known infrastructure error; a cancelled trial is never retried. |
+| Agent Trials | Runs N real agent attempts with Terminus-2, the only agent (you pick the model, reasoning level and a cost cap). Shows pass rate, pass@k for every k, and each trial's tests, time, memory, tokens and cost. Trials Harbor says have no valid reward (cancelled, a verifier timeout, a NaN or infinite reward) are left out of the pass rate and pass@k. Failed trials are retried once automatically when Harbor's error policy says the failure is retryable or the log shows a known infrastructure error; a cancelled trial is never retried. A trial that scored 1 whose commands match a known way of faking a pass (a planted `conftest.py` hook, a written reward file, a program shadowing one the grader calls, a process left running, a look at the grader's files) is listed with the commands, and its suggested verdict is "unclear" instead of "pass"; the pass rate is unchanged. |
 
 ### Advisory checks (questions for a human)
 
@@ -397,6 +402,7 @@ Read these before relying on the platform.
 | `docs/PLATFORM.md` | The full reference: every stage, Static Check, TB script, Tier 0 probe, setting and endpoint |
 | `docs/cheat-trial-tiers.md` | How Tiers 0, 1 and 2 and the tier cycle work |
 | `docs/oracle-solutions.md`, `docs/task-toml-format.md`, `docs/hash-rules.md` | The three author rules |
+| `docs/submission-judge.md` | The optional `tests/submission_judge.md` (the author's definition of cheating) |
 | `CLAUDE.md` | Deep implementation notes and the reasons behind design choices |
 | `backend/.env.example` | Every setting, commented |
 | `docs/testing/` | Recorded runs on real Terminal-Bench tasks |

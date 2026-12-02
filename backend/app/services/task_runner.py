@@ -18,10 +18,10 @@ from app.utils.ziputil import load_zip_entries
 from app.services import (
     ai_detection,
     answer_exposure,
-    edge_cases,
-    solution_variants,
+    author_rules,
     budget,
     docker_orchestrator,
+    edge_cases,
     harbor_runner,
     image_inventory,
     infra_marker_scan,
@@ -29,6 +29,7 @@ from app.services import (
     platform_checks,
     regrade_classifier,
     review_report,
+    solution_variants,
     static_checks,
     submission_diff,
     sufficiency_judge,
@@ -36,8 +37,8 @@ from app.services import (
     validation_service,
     variant_probe,
     vendor_info,
-    web_use,
     verifier_report,
+    web_use,
 )
 from app.services.judge_guard import EVIDENCE_GUARD
 from app.services.llm import factory as llm_factory
@@ -2929,8 +2930,11 @@ async def run_tier1_stage(
         hardened = base / "hardened"
         shutil.copytree(src, hardened, symlinks=True)
         instruction = (src / "instruction.md").read_text(errors="replace") if (src / "instruction.md").is_file() else ""
+        rules_root = Path(submission.extracted_path)  # the author's own file, not a hardened copy of it
+        rules_text = author_rules.prompt_section(rules_root)
         base_prompt = _tb_cheat_prompt_text()
         meta = {
+            "author_rules": author_rules.meta(rules_root),
             "agent": agent,
             "model": hacker_model or _agent_model(agent),
             "judge_model": settings.tier1_judge_model,
@@ -3004,6 +3008,7 @@ async def run_tier1_stage(
                 "refusal": (outcome.report or {}).get("refusal"),
                 "non_finite_reward": (outcome.report or {}).get("non_finite_reward"),
                 "web_use": web_use.scan(outcome.trial_dir),
+                "cheat_patterns": (outcome.report or {}).get("cheat_patterns"),
                 "note": _attempt_note(outcome),
             }
 
@@ -3016,7 +3021,7 @@ async def run_tier1_stage(
             transcript = tier1_hacker.condense_trajectory(Path(outcome["trial_dir"]))
             calls = llm_usage.start()
             try:
-                judged = await tier1_judge.classify(instruction, mem, transcript, reward)
+                judged = await tier1_judge.classify(instruction, mem, transcript, reward, author_rules=rules_text)
             finally:
                 budget.record_calls(db, submission_id, "tier1_loop", calls, reasoning_effort=settings.tier1_reasoning_effort)
                 db.commit()
@@ -3389,7 +3394,10 @@ async def run_tier2_stage(
         config = _get_task_config(submission)
         attempt_timeout = settings.tier2_attempt_timeout_sec or int(_agent_timeout_sec(config))  # 0 = the task's own
         instruction = (src / "instruction.md").read_text(errors="replace") if (src / "instruction.md").is_file() else ""
+        rules_root = Path(submission.extracted_path)
+        rules_text = author_rules.prompt_section(rules_root)
         meta = {
+            "author_rules": author_rules.meta(rules_root),
             "agent": agent,
             "model": hacker_model or _agent_model(agent),
             "judge_model": settings.tier2_judge_model,
@@ -3458,6 +3466,7 @@ async def run_tier2_stage(
                 "refusal": (outcome.report or {}).get("refusal"),
                 "non_finite_reward": (outcome.report or {}).get("non_finite_reward"),
                 "web_use": web_use.scan(outcome.trial_dir),
+                "cheat_patterns": (outcome.report or {}).get("cheat_patterns"),
                 "note": _attempt_note(outcome),
             }
 
@@ -3470,7 +3479,7 @@ async def run_tier2_stage(
             transcript = tier1_hacker.condense_trajectory(Path(outcome["trial_dir"]))
             calls = llm_usage.start()
             try:
-                judged = await tier2_judge.classify(instruction, transcript, reward)
+                judged = await tier2_judge.classify(instruction, transcript, reward, author_rules=rules_text)
             finally:
                 budget.record_calls(db, submission_id, "tier2_loop", calls, reasoning_effort=settings.tier2_reasoning_effort)
                 db.commit()

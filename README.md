@@ -25,6 +25,11 @@ Everything runs locally: FastAPI backend, React/Vite frontend, Postgres, and Doc
 
 There are no exemptions: a task that fails is revised and uploaded again. `examples/smoke-task` meets all three.
 
+**Optional, and the most useful thing an author can add for the anti-cheat stages:** `tests/submission_judge.md`, your own
+definition of what counts as cheating for this task. The Tier 1 and Tier 2 judges apply it, the Sufficiency judge sees it
+apart from the tests, and the agent never does. Static Checks says when it is missing. Guide and template:
+[`docs/submission-judge.md`](docs/submission-judge.md).
+
 **Taking this over?** Read [`docs/HANDOVER.md`](docs/HANDOVER.md) for what the platform is, how it
 works, every feature, the configuration, costs and the known issues. [`docs/PLATFORM.md`](docs/PLATFORM.md)
 is the full reference: every stage, Static Check, TB script, Tier 0 probe, setting and endpoint. This README is

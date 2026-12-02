@@ -8,6 +8,7 @@ import json
 import re
 from pathlib import Path
 
+from app.services import author_rules
 from app.services.judge_files import read_text_files as _read_text_files
 from app.services.llm.base import Message
 from app.services.llm.factory import get_llm_client
@@ -200,6 +201,8 @@ def test_phrase_hits(task_root: Path) -> list[str]:
     for path in sorted(p for p in tests.rglob("*") if p.is_file() and p.stat().st_size < 400_000):
         if any(part in ("node_modules", "__pycache__", ".git", "vendor") for part in path.parts):
             continue
+        if path.name == author_rules.NAME and path.parent == tests:
+            continue  # the author's cheating rules, not the tests
         try:
             text = path.read_text(errors="strict")
         except (OSError, UnicodeDecodeError):
@@ -224,7 +227,8 @@ async def run_sufficiency_judge(task_root: Path, runs: int = 1, image_section: s
 
     instruction_text = instruction_path.read_text(errors="replace") if instruction_path.is_file() else ""
     environment_text = _read_text_files(environment_dir) if environment_dir.is_dir() else ""
-    tests_text = _read_text_files(tests_dir) if tests_dir.is_dir() else ""
+    # the author's cheating rules are not something the tests enforce: shown apart, below
+    tests_text = _read_text_files(tests_dir, exclude={author_rules.NAME}) if tests_dir.is_dir() else ""
     solution_dir = task_root / "solution"
     solution_text = _read_text_files(solution_dir) if solution_dir.is_dir() else ""
     readme_path = task_root / "README.md"
@@ -246,6 +250,15 @@ async def run_sufficiency_judge(task_root: Path, runs: int = 1, image_section: s
     phrases = test_phrase_hits(task_root)
     if phrases:
         hidden += "\n=== TEST PHRASES (lines in tests/ that say something is not stated) ===\n" + "\n".join(phrases) + "\n"
+    rules = author_rules.read(task_root)
+    if rules and rules["chars"]:
+        hidden += (
+            "\n=== HIDDEN: AUTHOR'S RULES ON CHEATING (tests/submission_judge.md; not a test) ===\n"
+            "The author's own statement of what counts as cheating here. It is not a requirement the tests enforce: "
+            "use it to judge whether the tests let a forbidden shortcut through ([trust], [fixed-input], [loose]), "
+            "and never report a statement here as an unstated requirement.\n"
+            f"{rules['text'][:author_rules.MAX_CHARS]}\n"
+        )
     if readme_text:
         hidden += f"\n=== HIDDEN: README.md (author notes; the agent never sees them) ===\n{readme_text}\n"
 
