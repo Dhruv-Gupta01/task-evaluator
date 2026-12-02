@@ -206,8 +206,8 @@ function SubmissionDetail() {
   // The richer Terminal-Bench rubric runs the anti-cheat and verification criteria
   // the default one lacks, so it is pre-selected (the dropdown still offers Default).
   const [checkRubric, setCheckRubric] = useState<RubricChoice>("tb");
-  const [agentChoice, setAgentChoice] = useState<AgentChoice>("codex");
-  // "" = the agent's .env model (AGENT_MODEL / CLAUDE_AGENT_MODEL); otherwise one pick of the Model dropdown.
+  const [agentChoice, setAgentChoice] = useState<AgentChoice>("terminus-2");
+  // "" = the .env model (AGENT_MODEL); otherwise one pick of the Model dropdown.
   const [agentModel, setAgentModel] = useState("");
   // Empty = the server's AGENT_RUN_BUDGET_USD.
   const [costCap, setCostCap] = useState("");
@@ -1298,9 +1298,9 @@ function SubmissionDetail() {
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value="default">Server default (TIER1_HACKER_MODEL)</SelectItem>
-                {(modelChoices?.["claude-code"] ?? []).map((m) => (
+                {(modelChoices?.["terminus-2"] ?? []).map((m) => (
                   <SelectItem key={m} value={m}>
-                    {m.replace("anthropic/", "")}
+                    {m}
                   </SelectItem>
                 ))}
               </SelectContent>
@@ -1342,9 +1342,9 @@ function SubmissionDetail() {
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value="default">Server default (TIER2_HACKER_MODEL)</SelectItem>
-                {(modelChoices?.["claude-code"] ?? []).map((m) => (
+                {(modelChoices?.["terminus-2"] ?? []).map((m) => (
                   <SelectItem key={m} value={m}>
-                    {m.replace("anthropic/", "")}
+                    {m}
                   </SelectItem>
                 ))}
               </SelectContent>
@@ -1587,25 +1587,7 @@ function SubmissionDetail() {
               onChange={(e) => setN(Math.min(50, Math.max(1, Number(e.target.value) || 1)))}
               className="w-20"
             />
-            <label className="text-sm text-muted-foreground">Agent</label>
-            <Select
-              value={agentChoice}
-              onValueChange={(v) => {
-                setAgentChoice(v as AgentChoice);
-                setAgentModel("");
-              }}
-            >
-              <SelectTrigger className="w-52">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {AGENT_CHOICES.map((a) => (
-                  <SelectItem key={a.value} value={a.value}>
-                    {a.label}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+            <span className="text-sm text-muted-foreground">Agent: Terminus-2</span>
             <label className="text-sm text-muted-foreground">Model</label>
             <Select
               value={agentModel || "env"}

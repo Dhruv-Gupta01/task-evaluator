@@ -54,10 +54,7 @@ export function EvidenceSetPanel({
   modelChoices?: Record<string, string[]>;
 }) {
   const [second, setSecond] = useState(false);
-  const [secondAgent, setSecondAgent] = useState<AgentChoice>(
-    mainAgent === "codex" ? "claude-code" : "codex",
-  );
-  // "" = the server's default: SECOND_AGENT_MODEL for SECOND_AGENT, else that agent's .env model.
+  // "" = the server's default: SECOND_AGENT_MODEL.
   const [secondModel, setSecondModel] = useState("");
   const mainLabel = AGENT_CHOICES.find((a) => a.value === mainAgent)?.label ?? mainAgent;
   const mainModelName = (mainModel || agentModels?.[mainAgent] || ".env model").split("/").pop();
@@ -68,7 +65,6 @@ export function EvidenceSetPanel({
         second,
         agent: mainAgent,
         model: mainModel || undefined,
-        secondAgent,
         secondModel: secondModel || undefined,
       }),
     onSuccess: (_d, which) => {
@@ -87,7 +83,7 @@ export function EvidenceSetPanel({
       <p className="font-medium">Evidence sets</p>
       <p className="text-xs text-muted-foreground">
         Fixed recipes of agent trials, added after the existing trials. Standard: 3 trials of the
-        main agent, then Failure Analysis. Cheap: 2 trials of a small model; if it passes, Results
+        main model, then Failure Analysis. Cheap: 2 trials of a small model; if it passes, Results
         review warns. These spend real credits. &quot;Run Agent Trials&quot; above replaces every
         trial, including these.
       </p>
@@ -101,26 +97,7 @@ export function EvidenceSetPanel({
       </label>
       {second && (
         <div className="flex flex-wrap items-center gap-2 pl-6">
-          <label className="text-xs text-muted-foreground">Second agent</label>
-          <Select
-            value={secondAgent}
-            onValueChange={(v) => {
-              setSecondAgent(v as AgentChoice);
-              setSecondModel("");
-            }}
-          >
-            <SelectTrigger className="h-8 w-40 text-xs">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {AGENT_CHOICES.map((a) => (
-                <SelectItem key={a.value} value={a.value}>
-                  {a.label}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-          <label className="text-xs text-muted-foreground">Model</label>
+          <label className="text-xs text-muted-foreground">Second model (Terminus-2)</label>
           <Select
             value={secondModel || "env"}
             onValueChange={(v) => setSecondModel(v === "env" ? "" : v)}
@@ -129,8 +106,8 @@ export function EvidenceSetPanel({
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
-              <SelectItem value="env">Default (SECOND_AGENT_MODEL or the .env model)</SelectItem>
-              {(modelChoices?.[secondAgent] ?? []).map((m) => (
+              <SelectItem value="env">Default (SECOND_AGENT_MODEL)</SelectItem>
+              {(modelChoices?.[mainAgent] ?? []).map((m) => (
                 <SelectItem key={m} value={m}>
                   {m.split("/").pop()}
                 </SelectItem>

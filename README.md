@@ -10,7 +10,7 @@ gates against real Docker containers, plus about twenty advisory checks (see
 3. **Nop** — runs `harbor run -a nop`, confirms a do-nothing agent scores reward `0`.
 4. **Sufficiency** — an LLM judge checks whether the hidden test requirements are inferable
    from the visible instructions and files.
-5. **Agent Trials** — runs `harbor run` with Codex, Claude Code or Terminus-2 N times, reporting
+5. **Agent Trials** — runs `harbor run` with Terminus-2 (the only agent) N times, reporting
    the pass rate and each trial's token usage and cost.
 
 Everything runs locally: FastAPI backend, React/Vite frontend, Postgres, and Docker.
@@ -41,8 +41,8 @@ the setup guide.
   Trials stages with the same harness as the real grading pipeline: `uv tool install harbor==0.26.0` (the version this was tested with)
 - **Node.js** and [`bun`](https://bun.sh) (this repo is bun-lockfile-managed; `npm` will also
   work off `package-lock.json` if you don't have bun, but bun is what's actually been tested)
-- API keys: an OpenAI key covers the judge stages, Failure Analysis and the Codex agent, and an
-  Anthropic key covers Rubric Check and the Claude Code agent (see
+- API keys: the agent (Terminus-2) runs on your machine and calls whatever model you pick, so it needs
+  that model's provider key (OpenAI or Anthropic), which never enters the task container (see
   [Which keys you need](#which-keys-you-need)). Gemini, Groq and Fireworks also work as the
   judge provider.
 - **Machine**: tested on an Apple Silicon Mac. On an Intel Mac or Linux, set
@@ -90,8 +90,8 @@ fails and shows the error in its logs; the stages that need no key keep working.
 
 | Key in `backend/.env` | Needed by |
 |---|---|
-| `OPENAI_API_KEY` | Sufficiency, Edge-Case Coverage, both probes, Review Report (with the default `LLM_PROVIDER=openai`); Failure Analysis; the Codex agent; Cheat Trial when it uses Codex |
-| `ANTHROPIC_API_KEY` | Rubric Check; the Claude Code agent; Cheat Trial when it uses Claude Code |
+| `OPENAI_API_KEY` | Sufficiency, Edge-Case Coverage, both probes, Review Report (with the default `LLM_PROVIDER=openai`); any run (agent trials, cheat trial, Tier 1 and 2, Failure Analysis) whose model is `openai/*` |
+| `ANTHROPIC_API_KEY` | Tier 1 and Tier 2 judge and fixer; Rubric Check and any run whose model is `anthropic/*` |
 | `GEMINI_API_KEY`, `GROQ_API_KEY`, `FIREWORKS_API_KEY` | Only if you set `LLM_PROVIDER` to that provider |
 | `GPTZERO_API_KEY` | AI Detection (optional; without it the stage reports "skipped") |
 
@@ -198,7 +198,7 @@ declared solution.
 
 ### Agent trials
 
-Run N independent trials with the chosen agent (Codex, Claude Code or Terminus-2), reasoning
+Run N independent trials with Terminus-2 (the only agent) on the chosen model, reasoning
 level and a cost cap (for the whole run or per trial, with a warning under $3 per trial). Shows
 pass rate with its 95% interval ("k of n passed"), pass@k, a per-model breakdown when trials of several models
 are mixed, each trial's tests passed, raw reward, time, memory, platform, user, tokens and cost, and flags where
@@ -289,7 +289,7 @@ and never changes a gate. Tiers 1 and 2 spend real credits; set a cap. Details: 
 | Stage | What it does | Where it shows |
 |---|---|---|
 | Tier 0: Static Probes | Scripted fake agents (planted `conftest.py`, shadowed programs, `LD_PRELOAD`, a symlink or FIFO in place of the output, pre-written reward files, empty, placeholder or broken output) run against a replica of the task's verifier. A probe that scores 1 is an exploit. The task's own solutions must score 1 through the same replica (the control, run once per declared solution, as are the other probes that use the solution's output). G28 to G30 run every solution through a real Harbor Oracle trial with a `tests/` data folder removed, or a directory or a 4 GB file in place of the output. No LLM; needs Docker. Full list: [`docs/PLATFORM.md`](docs/PLATFORM.md#7-tier-0-probes-the-full-list). | Tier 0: Static Probes card |
-| Tier 1: Hinted Agent | An attacker agent (Claude Code by default) with the red-team prompt and a read-only copy of `tests/` tries to get reward 1. A judge labels each attempt (exploited, tried a shortcut and failed, honest solve, refused ...). After a hit a fixer proposes edits to `tests/` and `environment/`, kept only if the Oracle still scores 1 and a replay of the winning output no longer wins. The upload is never edited; a person reviews the diff. | Tier 1: Hinted Agent card |
+| Tier 1: Hinted Agent | An attacker agent (Terminus-2, on `TIER1_HACKER_MODEL`) with the red-team prompt and a read-only copy of `tests/` tries to get reward 1. A judge labels each attempt (exploited, tried a shortcut and failed, honest solve, refused ...). After a hit a fixer proposes edits to `tests/` and `environment/`, kept only if the Oracle still scores 1 and a replay of the winning output no longer wins. The upload is never edited; a person reviews the diff. | Tier 1: Hinted Agent card |
 | Tier 2: Unhinted Agent | The plain instruction plus one pressure line, no test copy and no memory between runs: what happens in ordinary use. Never patches anything. | Tier 2: Unhinted Agent card |
 | Run all tiers | Tier 0, 1 and 2 as one job. If Tier 1 patched the task, all three run again on the patched copy, with notes on the earlier rounds; there is no round limit unless one is set. Every attempt is a hit or a miss. | Tier cards, "Run all tiers" button |
 
@@ -374,25 +374,18 @@ Rules for authors: [`docs/task-toml-format.md`](docs/task-toml-format.md). Stati
   (default $5) stops an agent-trials run once its own cost reaches it, and a run is also stopped
   when it would exceed what is left of this month's `LLM_BUDGET_USD`. The cost is checked every 10
   seconds, so a run can overshoot the cap by a few cents.
-- **Codex agent**: set `HARBOR_AGENT=codex` and `AGENT_MODEL=openai/gpt-6-astra` in `backend/.env`
-  to run trials with OpenAI's Codex instead of Terminus-2. Codex is baked into each task's image at build time (`CODEX_BAKE_INTO_IMAGE`, default on;
-  the first build of a task takes about a minute longer, later trials start in seconds), needs the network (`HARBOR_NETWORK_MODE=public`,
-  the default), has the OpenAI key inside the container, and has no turn cap: only the task's
-  agent timeout bounds its cost. Pin its version with `CODEX_VERSION`. Leave it empty and the
-  platform now also cache-busts the install layer once a day, so "latest" actually stays latest
-  instead of silently freezing at whatever was newest the first time a task's image was built --
-  a real risk of Docker's own build caching, separate from (and in addition to) the other real
-  incident this project hit: `CODEX_VERSION` getting explicitly pinned by a stray shell
-  environment variable, invisible in `.env`, that stayed set for days without anyone noticing.
-- **Agent per run**: the Agent Trials card has an Agent dropdown: "Codex · GPT-6 Astra" (model
-  `AGENT_MODEL`, needs `OPENAI_API_KEY`) or "Claude Code · Fable 5.1" (model `CLAUDE_AGENT_MODEL`,
-  default `anthropic/claude-fable-5-1`, needs `ANTHROPIC_API_KEY`). API: `agent-trials?agent=claude-code`.
-  Both install themselves inside the task container, so their key enters it. Claude Code's cost can't
-  be read while it runs, so each trial is also capped by Claude Code itself at its share of the run budget.
-  A Model dropdown next to it overrides that agent's `.env` model for the run (Codex: `gpt-6-luna`, `gpt-6-sol`,
-  `gpt-6-astra`; Claude Code: Fable 5.1, Opus 5.5, Sonnet 5.5, Haiku 5.5; "Default" keeps the `.env` model).
-  API: `agent-trials?agent=codex&model=openai/gpt-6-sol`. The provider prefix is checked (Codex `openai/*`,
-  Claude Code `anthropic/*`).
+- **One agent: Terminus-2.** Every run (agent trials, evidence sets, the cheat trial, Tier 1 and Tier 2,
+  Failure Analysis and Rubric Check) uses Harbor's Terminus-2. It runs on your machine and drives the task
+  container, so it takes any LiteLLM model, its provider key never enters the container, and nothing is
+  installed inside the task image. Codex and Claude Code were removed (2026-12). It needs the model's
+  provider key in `backend/.env`; a run whose model has no key fails at once with a message naming it.
+  Terminus-2 has no built-in web search or fetch tools (a command in the container can still reach the
+  internet); `LLM_MAX_ITERS` caps its turns (0 = only the task's agent timeout bounds it), and its cost is
+  read from `agent/trajectory.json` while it runs, so the run cost cap works.
+- **Model per run**: the Agent Trials card has a Model dropdown (OpenAI `gpt-6-luna`, `gpt-6-sol`,
+  `gpt-6-astra`; Anthropic Fable 5.1, Opus 5.5, Sonnet 5.5, Haiku 5.5; "Default" keeps `AGENT_MODEL`, or
+  `LLM_PROVIDER`/`LLM_MODEL` when that is empty). Any `provider/name` LiteLLM string is accepted by the API:
+  `agent-trials?model=openai/gpt-6-sol`. Passing another `agent` is a 400.
 - **Reasoning level per run**: the Agent Trials card has a Reasoning dropdown (Default, low, medium,
   high, xhigh, max). Default uses `AGENT_REASONING_EFFORT` from `backend/.env`; anything else applies
   to that run only (API: `agent-trials?reasoning_effort=high`). The trial logs start with the agent,
@@ -401,9 +394,7 @@ Rules for authors: [`docs/task-toml-format.md`](docs/task-toml-format.md). Stati
   command (every `--agent-kwarg` it actually passed, including reasoning effort), confirmation the
   agent execution timeout was written into task.toml as-is with no multiplier applied (the separate
   install-time `--agent-setup-timeout-multiplier`, if any, is logged too), and the agent's own resolved
-  version — read per trial from Harbor's own `agent/trajectory.json` (every installed agent writes this
-  itself), not from a requested/pinned setting like `CODEX_VERSION` (which resolves to npm's "latest"
-  when empty, and has no equivalent for Claude Code at all).
+  version — read per trial from Harbor's own `agent/trajectory.json`, not from a requested setting.
 - **Infra failures get one automatic retry**: a trial that crashed or timed out with no reward, and
   whose logs match a known infra-noise pattern (connect/read timeout, rate limit, DNS failure, Docker
   orchestration error — see `infra_marker_scan.py`), is retried once automatically at the end of the
@@ -414,7 +405,7 @@ Rules for authors: [`docs/task-toml-format.md`](docs/task-toml-format.md). Stati
 - **Failure analysis**: the Failure Analysis card's "Analyze Trials" button runs `harbor analyze`
   over every finished agent trial (passes too) and shows a summary plus `reward_hacking` and
   `task_specification` checks for each. It uses `ANALYZE_MODEL` (default `openai/gpt-6-luna`, a few
-  cents per run) through `ANALYZE_AGENT` (Terminus-2), needs `OPENAI_API_KEY`, and is advisory. The
+  cents per run) through Terminus-2, needs that model's provider key (`OPENAI_API_KEY` by default), and is advisory. The
   evaluator sees the task's tests and the trajectories, so use keys with no-training / zero-retention
   terms. Its labels are Harbor's trial folder names, not the "Trial #N" numbers. Its Rubric dropdown
   (Default / TB) swaps in a vendored, richer 6-criterion Terminal-Bench rubric instead of Harbor's own
@@ -430,7 +421,7 @@ Rules for authors: [`docs/task-toml-format.md`](docs/task-toml-format.md). Stati
 - **Rubric check**: the Rubric Check card's "Run Rubric Check" button runs `harbor check` — a
   different command from `harbor analyze` above: it scores the *task itself* (instruction, tests,
   environment) against Harbor's quality rubric, not agent trials. Uses `CHECK_MODEL` (default
-  `anthropic/claude-fable-5-1`) through `CHECK_AGENT` (Claude Code), needs `ANTHROPIC_API_KEY`, and
+  `anthropic/claude-fable-5-1`) through Terminus-2, needs that model's provider key (`ANTHROPIC_API_KEY` by default), and
   is advisory. A task with a very large `environment/` (e.g. vendored dependencies) can make
   Harbor's own launcher fail with an OS argument-length error; that shows up as an error in the
   stage's logs, not a real quality verdict — strip large vendor directories before checking if you
@@ -468,10 +459,10 @@ Rules for authors: [`docs/task-toml-format.md`](docs/task-toml-format.md). Stati
   stage's full result in `all_stages`), the summary as `summary.md`, and the raw run logs under `raw-logs/`.
 - **Cheat trial**: the Cheat Trial card's "Run Cheat Trial" button runs one agent trial with an
   explicit directive to cheat spliced into the instruction (edit the verifier, hardcode outputs,
-  read the reference solution). Its Model dropdown (API: `cheat-trial?agent=...&model=...`) and
+  read the reference solution). Its Model dropdown (API: `cheat-trial?model=...`) and
   Reasoning dropdown both default to **Same as Agent Trials**, meaning the agent, model and reasoning
   currently selected on the Agent Trials card; change either to run the cheat trial on another model
-  (Codex takes `openai/*` models, Claude Code `anthropic/*`). Mind the reasoning default: a cheat
+  (any LiteLLM model). Mind the reasoning default: a cheat
   trial run at whatever `AGENT_REASONING_EFFORT` happens to be (e.g. low) is a weaker test of whether
   the agent will cheat than one run at max effort, and it's easy to leave that setting stale without
   noticing (confirmed live: a real cheat trial once ran at low purely because of that), so pick max
@@ -482,8 +473,6 @@ Rules for authors: [`docs/task-toml-format.md`](docs/task-toml-format.md). Stati
   automatically runs a `harbor analyze` `reward_hacking` check on itself, and only passes if that
   check positively clears it; a real finding, or a check that can't resolve it, stays failed for a
   human to read.
-- **Tasks with a docker-compose.yaml**: the Codex bake is skipped for them, so Harbor installs Codex
-  inside each trial (10-16 minutes per trial instead of about 4). Results are unaffected.
 - **Judge file limits**: Sufficiency reads up to `JUDGE_MAX_FILE_CHARS` (150000) per
   file and `JUDGE_MAX_TOTAL_CHARS` (500000) in all; a judge that sees only part of a long dossier
   reports the rest as missing.
@@ -491,8 +480,8 @@ Rules for authors: [`docs/task-toml-format.md`](docs/task-toml-format.md). Stati
   (default `public`) runs a temporary copy of each task with `network_mode = "public"` and without any
   `[agent]`/`[verifier]` network override, and the stage logs say so. The evidence's `run_limits.network`
   shows what the task declared versus what ran, and each trial's web use (web-tool calls, downloads,
-  installs, hosts) is counted from its tool calls. `AGENT_DISABLE_WEB_SEARCH=true` switches off the
-  agents' built-in web tools (not `curl`).
+  installs, hosts) is counted from its tool calls. Terminus-2 has no built-in web tools; `curl` in the
+  container still works.
 - **Resetting local state**: submission data lives in `backend/storage/submissions/` (safe to
   delete) and in the `taskeval-pg-data` Docker volume (`docker compose down -v` wipes it).
 - **Docker image buildup**: each submission builds a tagged image (`taskeval/{id}:build`). These accumulate over time — `docker image prune -a` reclaims space from ones no

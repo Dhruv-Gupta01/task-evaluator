@@ -67,7 +67,7 @@ def _describe(mode: str, hosts: list[str]) -> str:
     return f"{mode} ({', '.join(hosts[:4])}{', ...' if len(hosts) > 4 else ''})" if hosts else mode
 
 
-def warnings(info: dict | None, web_tools_off: bool) -> list[str]:
+def warnings(info: dict | None) -> list[str]:
     """Plain-words notes for the evidence's run limits."""
     if not info:
         return []
@@ -91,8 +91,7 @@ def warnings(info: dict | None, web_tools_off: bool) -> list[str]:
         )
     if e["mode"] == "public":
         out.append(
-            "trials ran with open internet (public network) and "
-            + ("the agent's built-in web tools switched off (AGENT_DISABLE_WEB_SEARCH)" if web_tools_off else "the agent's web tools on, as in Terminal-Bench")
-            + ": an agent could look something up online. Each trial's web use is counted in the evidence"
+            "trials ran with open internet (public network) and Terminus-2, which has no built-in web search or fetch tools (a command in the container can still reach the internet)"
+            ": an agent could look something up online. Each trial's web use is counted in the evidence"
         )
     return out

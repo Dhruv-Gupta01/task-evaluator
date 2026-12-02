@@ -4,6 +4,11 @@ from pathlib import Path
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+# The one harness every run uses (agent trials, evidence sets, the cheat trial, Tier 1 and Tier 2, Failure
+# Analysis, Rubric Check). Terminus-2 drives the task container from this machine, so it takes any LiteLLM
+# model and no provider key enters the container. Not a setting: there is nothing to switch it to.
+DEFAULT_AGENT = "terminus-2"
+
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
@@ -87,28 +92,16 @@ class Settings(BaseSettings):
     # Set empty to respect each task's own setting instead.
     harbor_network_mode: str = "public"
 
-    # Agent trials: Harbor agent plus a LiteLLM model string. When
-    # agent_model is empty it's derived from llm_provider/llm_model, so the
-    # agent and the LLM judges use the same model unless overridden.
-    harbor_agent: str = "terminus-2"
+    # Agent trials: a LiteLLM model string for Terminus-2. When agent_model is empty it's derived from
+    # llm_provider/llm_model, so the agent and the LLM judges use the same model unless overridden.
     agent_model: str = ""
-    # Evidence sets (task_runner.evidence_pairs). The optional second model family of the standard set
-    # (only when the run asks for it; empty SECOND_AGENT = none), and the cheap set's small model, whose
+    # Evidence sets (task_runner.evidence_pairs). The model of the optional second family of the standard set
+    # (only when the run asks for it; empty SECOND_AGENT_MODEL = none), and the cheap set's small model, whose
     # pass raises Results review rule 15.36.
-    second_agent: str = "codex"
     second_agent_model: str = "openai/gpt-6-luna"
-    cheap_agent: str = "claude-code"
     cheap_agent_model: str = "anthropic/claude-haiku-5-5"
-    # Model for the Claude Code agent (the UI's "Claude Code" choice, or
-    # HARBOR_AGENT=claude-code). Needs ANTHROPIC_API_KEY. Like Codex it runs
-    # inside the task container, so the key enters the container.
-    claude_agent_model: str = "anthropic/claude-fable-5-1"
     agent_reasoning_effort: str = ""  # e.g. low | medium | high; empty = model default
     agent_trials_concurrency: int = 1
-    # Codex-only (HARBOR_AGENT=codex). Codex installs itself inside the task
-    # container on every trial and runs there, so it needs network access
-    # (HARBOR_NETWORK_MODE=public) and gets the OpenAI key inside the
-    # container. It has no turn cap; only the task's agent timeout bounds it.
     # Absolute agent timeout (seconds) applied to every task, overriding each
     # task.toml's [agent] timeout_sec. Terminal-Bench 4.0 uses a flat 8 hours
     # (28800). 0 = respect each task's own value.
@@ -124,27 +117,12 @@ class Settings(BaseSettings):
     # trials) reaches this many USD; 0 disables it. The run is also capped by
     # whatever is left of LLM_BUDGET_USD this month.
     agent_run_budget_usd: float = 5.0
-    # Seconds Harbor allows an agent to install itself before failing the trial
-    # (its default is 360). 0 = default, except Codex, which needs 1200.
+    # Seconds Harbor allows an agent to install itself before failing the trial (its default is 360).
+    # 0 = default. Terminus-2 installs nothing in the container, so this rarely matters.
     agent_setup_timeout_sec: int = 0
-    # Install Node and Codex while the task image builds (from nodejs.org and
-    # the npm registry) so trials don't download them from GitHub, apt and npm
-    # at run time; Harbor skips its own install once `codex` exists.
-    codex_bake_into_image: bool = True
-    codex_version: str = ""  # pin the Codex CLI; empty installs the latest each trial
-    codex_web_search: str = ""  # disabled | cached | live; empty = Codex default
-    # Switches off the agent's built-in web search and fetch tools (Claude Code: WebSearch and WebFetch;
-    # Codex: web_search=disabled) for agent trials, tier runs and the cheat trial. Off by default so agents
-    # run with web tools on, as in Terminal-Bench; what an agent did with the web is counted instead
-    # (services/web_use.py) and shown in the evidence. It does not stop `curl` in the container: tasks run
-    # on the public network only. An explicit CODEX_WEB_SEARCH wins for Codex.
-    agent_disable_web_search: bool = False
     # "Failure analysis" stage: `harbor analyze` reads each finished trial's
     # trajectory and grades it (reward hacking, task specification). It runs a
-    # small evaluator agent, so pick a cheap model. terminus-2 drives the
-    # container from the host, so the OpenAI key stays out of the container
-    # and nothing has to be installed from GitHub.
-    analyze_agent: str = "terminus-2"
+    # small evaluator agent (Terminus-2), so pick a cheap model.
     analyze_model: str = "openai/gpt-6-luna"
     analyze_timeout_sec: int = 3600
     # Per trial: one hung evaluator costs this much, not the whole analyze_timeout_sec.
@@ -154,12 +132,10 @@ class Settings(BaseSettings):
     analyze_reasoning_effort: str = ""
     # "Rubric Check" stage: `harbor check` reads the whole task (not agent
     # trials) and scores it against Harbor's quality rubric -- an automated
-    # stand-in for a human task reviewer. Runs Claude Code, so it needs
-    # ANTHROPIC_API_KEY; reuses the same model as the Claude Code agent choice
-    # unless overridden. Known Harbor limitation: a task with a very large
+    # stand-in for a human task reviewer. Runs Terminus-2 on this model (a
+    # LiteLLM string, so its provider key must be in .env). Known Harbor limitation: a task with a very large
     # environment/ (e.g. vendored dependencies) can hit an OS argument-length
     # limit in Harbor's own launcher; the error is surfaced in the stage's logs.
-    check_agent: str = "claude-code"
     check_model: str = "anthropic/claude-fable-5-1"
     check_timeout_sec: int = 3600
     # How long the Rubric Check's evaluator agent may work. Harbor fixes this at 1800 s; the
@@ -170,8 +146,8 @@ class Settings(BaseSettings):
     check_reasoning_effort: str = ""
     # Tier 1 (hinted agent + hardening loop). Haiku 5.5 ($0.10 / $0.50 per million tokens) while the
     # loop is being tested; it retires 2026-11-30, then move these to a current model.
-    # The hacker runs as the Claude Code agent, so its model needs the anthropic/ prefix; the
-    # judge and fixer call the Anthropic API directly, so theirs does not.
+    # The hacker runs as Terminus-2, so its model is a LiteLLM string (provider/name); the
+    # judge and fixer call the Anthropic API directly, so theirs has no prefix.
     tier1_hacker_model: str = "anthropic/claude-haiku-5-5"
     tier1_judge_model: str = "claude-haiku-5-5"
     tier1_fixer_model: str = "claude-haiku-5-5"

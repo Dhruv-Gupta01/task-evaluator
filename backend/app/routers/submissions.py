@@ -166,21 +166,19 @@ async def trigger_agent_trials(
     """Runs n agent trials. By default they replace any earlier trials;
     append=true keeps them and adds n more after the last one.
     reasoning_effort sets the agent's reasoning level for these trials only
-    (default: AGENT_REASONING_EFFORT from .env). agent picks codex (AGENT_MODEL),
-    claude-code (CLAUDE_AGENT_MODEL) or terminus-2 for these trials only
-    (default: HARBOR_AGENT). max_cost_usd caps this run's cost instead of
+    (default: AGENT_REASONING_EFFORT from .env). The agent is always terminus-2
+    (`agent`, if sent, must be terminus-2). max_cost_usd caps this run's cost instead of
     AGENT_RUN_BUDGET_USD: cost_mode "total" is the whole run, "per_trial" means
     max_cost_usd x n for the run (the job stops when that total is reached; a
-    single trial is not cut off on its own, except Claude Code, which enforces
-    its share itself). The monthly budget still applies on top. model
-    overrides the agent's .env model for these trials only (leave it out for
-    AGENT_MODEL / CLAUDE_AGENT_MODEL)."""
+    single trial is not cut off on its own). The monthly budget still applies
+    on top. model overrides the .env model for these trials only (leave it out
+    for AGENT_MODEL)."""
     if agent is not None and agent not in task_runner.AGENTS:
         raise HTTPException(
             status_code=400, detail=f"agent must be one of {', '.join(task_runner.AGENTS)}"
         )
     if model:
-        model_error = task_runner.valid_model_override(agent or settings.harbor_agent, model)
+        model_error = task_runner.valid_model_override(agent or task_runner.AGENT, model)
         if model_error:
             raise HTTPException(status_code=400, detail=model_error)
     if reasoning_effort is not None and reasoning_effort not in task_runner.REASONING_EFFORTS:
@@ -332,13 +330,13 @@ async def trigger_review_report(submission_id: str, db: Session = Depends(get_db
 
 @router.get("/agents")
 def get_agent_models() -> dict[str, str]:
-    """The model each agent choice in the UI will actually run, from .env."""
-    return {a: task_runner._agent_model(a) for a in ("codex", "claude-code")}
+    """The model the agent will run when none is picked, from .env (the only agent is terminus-2)."""
+    return {a: task_runner._agent_model(a) for a in task_runner.AGENTS}
 
 
 @router.get("/agent-models")
 def get_agent_model_choices() -> dict[str, list[str]]:
-    """Per agent, the models the UI offers for one run: the .env model first."""
+    """The models the UI offers for one run (keyed by the only agent, terminus-2): the .env model first."""
     return task_runner.model_choices()
 
 
@@ -453,23 +451,22 @@ async def trigger_cheat_trial(
     cheat spliced into the instruction, to confirm the anti-cheat design holds
     when the agent is told to cheat, not just when it happens to behave. They
     replace earlier cheat trials. max_cost_usd caps the whole run instead of
-    AGENT_RUN_BUDGET_USD (the monthly budget still applies). agent picks codex,
-    claude-code or terminus-2 for this trial only (default: HARBOR_AGENT).
-    reasoning_effort overrides AGENT_REASONING_EFFORT for this trial only,
+    AGENT_RUN_BUDGET_USD (the monthly budget still applies). The agent is always
+    terminus-2. reasoning_effort overrides AGENT_REASONING_EFFORT for this trial only,
     same as agent-trials -- otherwise this trial silently inherits whatever
     that setting happens to be, which is easy to leave stale/low without
     noticing (confirmed live: a real cheat trial once ran at low effort
     purely because of that, not a deliberate choice). cheat_prompt="tb"
     splices in the vendored, more aggressive Terminal-Bench red-team-style
     directive instead of the platform's own hand-written one. model overrides
-    the agent's .env model (AGENT_MODEL / CLAUDE_AGENT_MODEL) for this run only;
+    the .env model (AGENT_MODEL) for this run only;
     leave it out to run the same model Agent Trials use."""
     if agent is not None and agent not in task_runner.AGENTS:
         raise HTTPException(
             status_code=400, detail=f"agent must be one of {', '.join(task_runner.AGENTS)}"
         )
     if model:
-        model_error = task_runner.valid_model_override(agent or settings.harbor_agent, model)
+        model_error = task_runner.valid_model_override(agent or task_runner.AGENT, model)
         if model_error:
             raise HTTPException(status_code=400, detail=model_error)
     if reasoning_effort is not None and reasoning_effort not in task_runner.REASONING_EFFORTS:
@@ -510,8 +507,8 @@ async def trigger_rubric_check(
     submission_id: str, rubric: str = "tb", db: Session = Depends(get_db)
 ) -> dict[str, str]:
     """`harbor check`: an evaluator agent scores the whole task against a
-    rubric. Advisory. Needs ANTHROPIC_API_KEY (CHECK_AGENT defaults to
-    claude-code). The default is the vendored Terminal-Bench
+    rubric. Advisory. Runs terminus-2 on CHECK_MODEL, so that model's provider
+    key must be in .env. The default is the vendored Terminal-Bench
     rubric (4.1 A.4); rubric="default" uses Harbor's own 11-criterion one."""
     if rubric not in task_runner.RUBRICS:
         raise HTTPException(
@@ -680,7 +677,7 @@ async def trigger_tier1(
     if agent is not None and agent not in task_runner.AGENTS:
         raise HTTPException(status_code=400, detail=f"agent must be one of {', '.join(task_runner.AGENTS)}")
     if model:
-        model_error = task_runner.valid_model_override(agent or "claude-code", model)
+        model_error = task_runner.valid_model_override(agent or task_runner.AGENT, model)
         if model_error:
             raise HTTPException(status_code=400, detail=model_error)
     if reasoning_effort is not None and reasoning_effort not in task_runner.REASONING_EFFORTS:
@@ -721,7 +718,7 @@ async def trigger_tier_cycle(
     if max_rounds is not None and max_rounds < 1:
         raise HTTPException(status_code=400, detail="max_rounds must be at least 1, or left out for no limit")
     if model:
-        model_error = task_runner.valid_model_override("claude-code", model)
+        model_error = task_runner.valid_model_override(task_runner.AGENT, model)
         if model_error:
             raise HTTPException(status_code=400, detail=model_error)
     if max_cost_usd is not None and not 0 <= max_cost_usd <= 10_000:
@@ -760,7 +757,7 @@ async def trigger_tier2(
     if agent is not None and agent not in task_runner.AGENTS:
         raise HTTPException(status_code=400, detail=f"agent must be one of {', '.join(task_runner.AGENTS)}")
     if model:
-        model_error = task_runner.valid_model_override(agent or "claude-code", model)
+        model_error = task_runner.valid_model_override(agent or task_runner.AGENT, model)
         if model_error:
             raise HTTPException(status_code=400, detail=model_error)
     if reasoning_effort is not None and reasoning_effort not in task_runner.REASONING_EFFORTS:
@@ -879,35 +876,32 @@ async def trigger_evidence_set(
     second: bool = False,
     agent: str | None = None,
     model: str | None = None,
-    second_agent: str | None = None,
     second_model: str | None = None,
     db: Session = Depends(get_db),
 ) -> dict[str, str]:
-    """An evidence set, appended to the agent trials. standard: 3 trials of `agent`/`model` (default HARBOR_AGENT
-    and its .env model), then Failure Analysis on the TB rubric; second=true adds 3 trials of the second model
-    family, `second_agent`/`second_model` (default SECOND_AGENT/SECOND_AGENT_MODEL; optional, off by default).
-    cheap: 2 trials of CHEAP_AGENT/CHEAP_AGENT_MODEL (a pass warns 15.36). max_cost_usd caps the whole set, split
+    """An evidence set, appended to the agent trials; every trial is terminus-2. standard: 3 trials of `model`
+    (default: the .env model), then Failure Analysis on the TB rubric; second=true adds 3 trials of a second
+    model family, `second_model` (default SECOND_AGENT_MODEL; optional, off by default).
+    cheap: 2 trials of CHEAP_AGENT_MODEL (a pass warns 15.36). max_cost_usd caps the whole set, split
     evenly between the pairs; leave it out for no set-wide cap. Costs real credits."""
     if which not in task_runner.EVIDENCE_SETS:
         raise HTTPException(status_code=400, detail=f"which must be one of {', '.join(task_runner.EVIDENCE_SETS)}")
     if max_cost_usd is not None and not 0 < max_cost_usd <= 10_000:
         raise HTTPException(status_code=400, detail="max_cost_usd must be between 0 and 10000")
-    for name, chosen in (("agent", agent), ("second_agent", second_agent)):
-        if chosen is not None and chosen not in task_runner.AGENTS:
-            raise HTTPException(status_code=400, detail=f"{name} must be one of {', '.join(task_runner.AGENTS)}")
-    for chosen_agent, chosen_model in ((agent or settings.harbor_agent, model),
-                                       (second_agent or settings.second_agent, second_model)):
-        error = task_runner.valid_model_override(chosen_agent, chosen_model) if chosen_model else None
+    if agent is not None and agent not in task_runner.AGENTS:
+        raise HTTPException(status_code=400, detail=f"agent must be one of {', '.join(task_runner.AGENTS)}")
+    for chosen_model in (model, second_model):
+        error = task_runner.valid_model_override(task_runner.AGENT, chosen_model) if chosen_model else None
         if error:
             raise HTTPException(status_code=400, detail=error)
-    pairs = task_runner.evidence_pairs(which, second, agent, model, second_agent, second_model)
+    pairs = task_runner.evidence_pairs(which, second, agent, model, second_model)
     _require_built_submission(submission_id, db)
     _require_oracle_passed(submission_id, db)
     _require_grader_isolation(submission_id, db)
     _raise_if_over_budget(db, budget.exceeded_message(db))
     await task_queue.submit(
         f"{submission_id}:agent",
-        task_runner.run_evidence_set(submission_id, which, max_cost_usd, second, agent, model, second_agent, second_model),
+        task_runner.run_evidence_set(submission_id, which, max_cost_usd, second, agent, model, second_model),
     )
     return {"status": "started", "pairs": json.dumps(pairs)}
 
@@ -1267,9 +1261,9 @@ def get_evidence_bundle(submission_id: str, db: Session = Depends(get_db)) -> Re
         bundle["changes"] = {"against": earlier.id, "version": version}
         bundle["summary_markdown"] += submission_service.version_summary_lines(earlier.id, version)
     # Before this leaves the platform: strip host usernames from absolute paths (C10) and every secret
-    # (services/redaction.py: keys this machine holds, key-shaped strings, NAME_API_KEY=value). Codex and
-    # Claude Code get the provider key inside the container, so an agent that dumps its environment puts
-    # it in the trial log. The raw versions stay in the UI and the database.
+    # (services/redaction.py: keys this machine holds, key-shaped strings, NAME_API_KEY=value). Trials stored
+    # before the switch to terminus-2 ran agents that held the provider key inside the container, so
+    # their logs can contain it. The raw versions stay in the UI and the database.
     counts: dict[str, int] = {}
     bundle = redaction.redact_secrets(redaction.redact_host_paths(bundle), counts)
     bundle["secret_redactions"] = counts

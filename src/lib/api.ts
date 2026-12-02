@@ -974,15 +974,11 @@ export const CHEAT_PROMPT_CHOICES = [
 ] as const;
 export type CheatPromptChoice = (typeof CHEAT_PROMPT_CHOICES)[number]["value"];
 
-// Agents a run of trials can use; the backend picks each one's model from .env
-// (codex: AGENT_MODEL, claude-code: CLAUDE_AGENT_MODEL). The model shown next
-// to each name comes from GET /agents, never hard-coded, so it can't go stale.
-export const AGENT_CHOICES = [
-  { value: "codex", label: "Codex" },
-  { value: "claude-code", label: "Claude Code" },
-] as const;
+// The one agent every run uses (Codex and Claude Code were removed). It runs on this machine and takes any
+// LiteLLM model; the model shown next to its name comes from GET /agents, never hard-coded, so it can't go stale.
+export const AGENT_CHOICES = [{ value: "terminus-2", label: "Terminus-2" }] as const;
 
-/** "Codex · gpt-6-luna" from the backend's LiteLLM model string ("openai/gpt-6-luna"). */
+/** "Terminus-2 · gpt-6-luna" from the backend's LiteLLM model string ("openai/gpt-6-luna"). */
 export function agentLabel(
   choice: { value: string; label: string },
   models?: Record<string, string>,
@@ -1126,8 +1122,7 @@ export const api = {
     }).then(handle<unknown>),
   nop: (id: string) =>
     fetch(`${API_BASE_URL}/submissions/${id}/nop`, { method: "POST" }).then(handle<unknown>),
-  // reasoningEffort / agent undefined = the server's defaults
-  // (AGENT_REASONING_EFFORT, HARBOR_AGENT).
+  // reasoningEffort undefined = the server's default (AGENT_REASONING_EFFORT); agent is always terminus-2.
   // maxCost undefined = AGENT_RUN_BUDGET_USD from .env; costMode says whether
   // it is the whole run's cap or each trial's share (times n).
   agentTrials: (
@@ -1155,9 +1150,8 @@ export const api = {
         (rubric && rubric !== "default" ? `?rubric=${rubric}` : ""),
       { method: "POST" },
     ).then(handle<unknown>),
-  // agent undefined = the server's default (HARBOR_AGENT). n = 1 to 3 trials,
-  // run one after another; maxCost undefined = AGENT_RUN_BUDGET_USD; model
-  // undefined = the agent's .env model, the one Agent Trials use.
+  // n = 1 to 3 trials, run one after another; maxCost undefined = AGENT_RUN_BUDGET_USD; model
+  // undefined = the .env model, the one Agent Trials use.
   cheatTrial: (
     id: string,
     agent?: AgentChoice,
@@ -1251,9 +1245,9 @@ export const api = {
     fetch(`${API_BASE_URL}/submissions/${id}/image-inventory`, { method: "POST" }).then(
       handle<unknown>,
     ),
-  // An evidence set, appended to the agent trials. Standard set: agent/model are the first family (the Agent
-  // Trials pickers; undefined = HARBOR_AGENT and its .env model), second = also the second model family with
-  // its own secondAgent/secondModel (undefined model = that agent's default). The cheap set ignores them all.
+  // An evidence set, appended to the agent trials (all Terminus-2). Standard set: model is the first family (the
+  // Agent Trials picker; undefined = the .env model), second = also a second model family with its own
+  // secondModel (undefined = SECOND_AGENT_MODEL). The cheap set ignores them all.
   evidenceSet: (
     id: string,
     which: "standard" | "cheap",
@@ -1262,7 +1256,6 @@ export const api = {
       second?: boolean;
       agent?: string;
       model?: string;
-      secondAgent?: string;
       secondModel?: string;
     },
   ) => {
@@ -1273,7 +1266,6 @@ export const api = {
       if (opts?.model) q.set("model", opts.model);
       if (opts?.second) {
         q.set("second", "true");
-        if (opts.secondAgent) q.set("second_agent", opts.secondAgent);
         if (opts.secondModel) q.set("second_model", opts.secondModel);
       }
     }

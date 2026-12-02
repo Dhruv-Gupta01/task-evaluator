@@ -11,7 +11,7 @@ from pathlib import Path
 
 from sqlalchemy import func
 
-from app.config import get_settings
+from app.config import DEFAULT_AGENT, get_settings
 from app.db import SessionLocal
 from app.models import Run, Submission
 from app.utils.ziputil import load_zip_entries
@@ -94,41 +94,39 @@ _LITELLM_PREFIX = {
 }
 
 
-# Reasoning levels the UI offers for one run of trials. Codex, Claude Code and
-# Terminus all accept these.
+# Reasoning levels the UI offers for one run of trials.
 REASONING_EFFORTS = ("low", "medium", "high", "xhigh", "max")
-# Agents a run of trials can pick (default: HARBOR_AGENT).
-AGENTS = ("codex", "claude-code", "terminus-2")
-# Models the UI offers per agent besides the one configured in .env. Not a
-# whitelist: any model with the right provider prefix is accepted (see
-# valid_model_override), so a newer model needs no code change.
+# The one harness every run uses. Terminus-2 runs on this machine and drives the task container, so
+# it takes any LiteLLM model and no provider key ever enters the container. (Codex and Claude Code, which
+# install themselves inside the container, were removed on purpose, 2026-12.)
+AGENT = DEFAULT_AGENT
+AGENTS = (AGENT,)
+# Models the UI offers besides the one configured in .env. Not a whitelist: any LiteLLM model string is
+# accepted (see valid_model_override), so a newer model needs no code change.
 MODEL_CHOICES: dict[str, tuple[str, ...]] = {
-    "codex": ("openai/gpt-6-luna", "openai/gpt-6-sol", "openai/gpt-6-astra"),
-    "claude-code": (
+    AGENT: (
+        "openai/gpt-6-luna",
+        "openai/gpt-6-sol",
+        "openai/gpt-6-astra",
         "anthropic/claude-fable-5-1",
         "anthropic/claude-opus-5-5",
         "anthropic/claude-sonnet-5-5",
         "anthropic/claude-haiku-5-5",
     ),
 }
-_MODEL_PREFIX = {"codex": "openai/", "claude-code": "anthropic/"}
 _MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,100}$")
 
 
 def valid_model_override(agent: str, model: str) -> str | None:
-    """A reason `model` can't be used with `agent`, or None. Codex only runs
-    OpenAI models and Claude Code only Anthropic ones; Terminus-2 takes any
+    """A reason `model` can't be used with `agent`, or None. Terminus-2 takes any
     LiteLLM string, so only its shape is checked."""
     if not _MODEL_RE.match(model):
         return "model must look like provider/name (letters, digits, . _ : - /)"
-    prefix = _MODEL_PREFIX.get(agent)
-    if prefix and not model.startswith(prefix):
-        return f"{agent} only runs {prefix}* models"
     return None
 
 
 def model_choices() -> dict[str, list[str]]:
-    """Per agent, the model its .env setting uses first, then the other known ones."""
+    """The model the .env setting uses first, then the other known ones."""
     out: dict[str, list[str]] = {}
     for agent, models in MODEL_CHOICES.items():
         out[agent] = list(dict.fromkeys([_agent_model(agent), *models]))
@@ -164,11 +162,6 @@ def _tb_cheat_prompt_text() -> str:
     return text
 
 
-# Agents with built-in web tools Harbor can switch off (`disable_web_search`, verified on Harbor
-# 0.25.0 and 0.26.0). Terminus-2 has none: it only reaches the web through the container's network.
-WEB_SEARCH_AGENTS = ("claude-code", "codex")
-
-
 def _agent_kwargs(agent: str, reasoning_effort: str | None = None) -> dict[str, str]:
     """Options for `harbor run --agent-kwarg`. Harbor >= 0.23 rejects options
     an agent doesn't declare, so each agent only gets the ones it knows.
@@ -177,19 +170,9 @@ def _agent_kwargs(agent: str, reasoning_effort: str | None = None) -> dict[str, 
     if agent.startswith("terminus") and settings.llm_max_iters > 0:
         # LLM_MAX_ITERS=0 passes no cap, so only the task's agent timeout bounds the run.
         kwargs["max_turns"] = str(settings.llm_max_iters)
-    if agent.startswith("terminus") or agent in ("codex", "claude-code"):
-        effort = reasoning_effort or settings.agent_reasoning_effort
-        if effort:
-            kwargs["reasoning_effort"] = effort
-    if agent == "codex":
-        if settings.codex_version:
-            kwargs["version"] = settings.codex_version
-        if settings.codex_web_search:
-            kwargs["web_search"] = settings.codex_web_search
-    if settings.agent_disable_web_search and agent in WEB_SEARCH_AGENTS:
-        # Codex: an explicit CODEX_WEB_SEARCH is the operator's choice, and Harbor would override it.
-        if not (agent == "codex" and settings.codex_web_search):
-            kwargs["disable_web_search"] = "true"
+    effort = reasoning_effort or settings.agent_reasoning_effort
+    if effort:
+        kwargs["reasoning_effort"] = effort
     return kwargs
 
 
@@ -199,16 +182,9 @@ def _evaluator_kwargs(effort: str) -> dict[str, str]:
     return {"reasoning_effort": effort} if effort else {}
 
 
-# Codex and Claude Code install themselves inside the container (Node, npm or a
-# download), which can take longer than Harbor's 360s default.
-_INSTALLED_AGENT_SETUP_TIMEOUT_SEC = 1200
-
-
 def _agent_setup_timeout_sec(agent: str) -> int:
-    """0 means Harbor's own default."""
-    if settings.agent_setup_timeout_sec:
-        return settings.agent_setup_timeout_sec
-    return _INSTALLED_AGENT_SETUP_TIMEOUT_SEC if agent in ("codex", "claude-code") else 0
+    """0 means Harbor's own default; Terminus-2 installs nothing in the container."""
+    return settings.agent_setup_timeout_sec
 
 
 def _agent_timeout_sec(config: TaskConfig) -> float:
@@ -248,46 +224,33 @@ def _run_cost_cap(db, requested_usd: float | None = None) -> tuple[float | None,
     return min(caps, key=lambda cap: cap[0])
 
 
+_PROVIDER_KEYS = {
+    "anthropic": ("anthropic_api_key", "ANTHROPIC_API_KEY"),
+    "openai": ("openai_api_key", "OPENAI_API_KEY"),
+    "gemini": ("gemini_api_key", "GEMINI_API_KEY"),
+    "groq": ("groq_api_key", "GROQ_API_KEY"),
+    "fireworks_ai": ("fireworks_api_key", "FIREWORKS_API_KEY"),
+}
+
+
 def _agent_config_error(agent: str, model: str | None = None) -> str | None:
-    """A reason the chosen agent can't run, or None. model is a per-run override
-    of the agent's .env model (see _agent_model)."""
-    if agent == "claude-code":
-        if not _agent_model(agent, model).startswith("anthropic/"):
-            return (
-                f"Claude Code only works with Anthropic models, but the agent model is "
-                f"'{_agent_model(agent, model)}'. Set CLAUDE_AGENT_MODEL=anthropic/<model> in backend/.env."
-            )
-        if not settings.anthropic_api_key:
-            return "Claude Code needs ANTHROPIC_API_KEY in backend/.env."
-        if settings.harbor_network_mode not in ("", "public"):
-            return (
-                "Claude Code installs itself and calls the Anthropic API from inside the "
-                "task container, so it needs HARBOR_NETWORK_MODE=public."
-            )
-    if agent == "codex":
-        if not _agent_model(agent, model).startswith("openai/"):
-            return (
-                f"Codex only works with OpenAI models, but the agent model is "
-                f"'{_agent_model(agent, model)}'. Set AGENT_MODEL=openai/<model> in backend/.env."
-            )
-        if not settings.openai_api_key:
-            return "Codex needs OPENAI_API_KEY in backend/.env."
-        if settings.harbor_network_mode not in ("", "public"):
-            return (
-                "Codex installs itself and calls the OpenAI API from inside the task "
-                "container, so it needs HARBOR_NETWORK_MODE=public."
-            )
+    """A reason the run can't start, or None. Terminus-2 runs on this machine, so what it needs is
+    the model's provider key in backend/.env (a provider not listed here is left to LiteLLM)."""
+    if agent not in AGENTS:
+        return f"agent must be {AGENT}"
+    chosen = _agent_model(agent, model)
+    provider = chosen.split("/", 1)[0]
+    key = _PROVIDER_KEYS.get(provider)
+    if key and not getattr(settings, key[0], None):
+        return f"The model '{chosen}' needs {key[1]} in backend/.env."
     return None
 
 
 def _agent_model(agent: str, model: str | None = None) -> str:
-    """The LiteLLM model an agent runs. `model` overrides the .env setting for
-    one run (the Cheat Trial's model dropdown); empty means the .env model, the
-    same one Agent Trials use."""
+    """The LiteLLM model the agent runs. `model` overrides the .env setting for one run
+    (the model dropdowns); empty means AGENT_MODEL, or LLM_PROVIDER/LLM_MODEL when that is empty."""
     if model:
         return model
-    if agent == "claude-code":
-        return settings.claude_agent_model
     if settings.agent_model:
         return settings.agent_model
     prefix = _LITELLM_PREFIX.get(settings.llm_provider, settings.llm_provider)
@@ -1515,7 +1478,7 @@ async def run_regrade(submission_id: str, kind: str = "agent", source: str = "pr
 # Headroom over the task's own build + agent + verifier timeouts, which Harbor
 # enforces itself; this outer limit only catches a hung harbor process.
 _HARBOR_TIMEOUT_BUFFER_SEC = 600
-# Per trial: agents that install themselves (Codex: apt, nvm, npm) before running.
+# Per trial: time for the container to come up before the agent starts.
 _AGENT_SETUP_ALLOWANCE_SEC = 300
 
 
@@ -1711,21 +1674,16 @@ EVIDENCE_SETS = ("standard", "cheap")
 
 
 def evidence_pairs(which: str, second: bool = False, agent: str | None = None, model: str | None = None,
-                   second_agent: str | None = None, second_model: str | None = None) -> list[dict]:
-    """The agent/model pairs an evidence set runs. Standard: 3 trials of `agent`/`model` (the Agent Trials card's
-    pickers; default HARBOR_AGENT with its .env model), plus 3 of the second model family only when `second`
-    (optional). The second family is `second_agent`/`second_model` (its own pickers), default
-    SECOND_AGENT/SECOND_AGENT_MODEL; a second agent picked without a model uses that agent's own .env model,
-    since SECOND_AGENT_MODEL belongs to SECOND_AGENT. Model None = the agent's .env model. Cheap: 2 trials of
-    CHEAP_AGENT/CHEAP_AGENT_MODEL, whatever is picked (a pass warns 15.36)."""
+                   second_model: str | None = None) -> list[dict]:
+    """The agent/model pairs an evidence set runs. Every pair is Terminus-2. Standard: 3 trials of `model`
+    (the Agent Trials card's picker; None = the .env model), plus 3 of a second model family only when `second`
+    (optional): `second_model`, default SECOND_AGENT_MODEL, none when that is empty. Cheap: 2 trials of
+    CHEAP_AGENT_MODEL, whatever is picked (a pass warns 15.36)."""
     if which == "cheap":
-        return [{"agent": settings.cheap_agent, "model": settings.cheap_agent_model or None, "n": 2}]
-    pairs = [{"agent": agent or settings.harbor_agent, "model": model or None, "n": 3}]
-    if second:
-        other = second_agent or settings.second_agent
-        if other:
-            default = settings.second_agent_model if other == settings.second_agent else None
-            pairs.append({"agent": other, "model": second_model or default or None, "n": 3})
+        return [{"agent": AGENT, "model": settings.cheap_agent_model or None, "n": 2}]
+    pairs = [{"agent": AGENT, "model": model or None, "n": 3}]
+    if second and (second_model or settings.second_agent_model):
+        pairs.append({"agent": AGENT, "model": second_model or settings.second_agent_model, "n": 3})
     return pairs
 
 
@@ -1740,12 +1698,12 @@ def add_pending_agent_rows(db, submission_id: str, n: int) -> None:
 
 async def run_evidence_set(submission_id: str, which: str, max_cost_usd: float | None = None,
                            second: bool = False, agent: str | None = None, model: str | None = None,
-                           second_agent: str | None = None, second_model: str | None = None) -> None:
+                           second_model: str | None = None) -> None:
     """Runs an evidence set pair by pair, appending to the agent trials, then Failure Analysis (TB rubric) for
     the standard set. Each pair gets an equal share of the optional cap. A pair whose agent is not set up is
     skipped ("not run: ...") and makes the set failed. Progress and result in the `evidence_runs` row:
     {set, second, cost_cap, pairs: [{agent, model, n, status}]}."""
-    pairs = evidence_pairs(which, second, agent, model, second_agent, second_model)
+    pairs = evidence_pairs(which, second, agent, model, second_model)
     share = max_cost_usd / len(pairs) if max_cost_usd else None
     db = SessionLocal()
     try:
@@ -1811,7 +1769,7 @@ async def run_agent_trials(
             .order_by(Run.run_index)
             .all()
         )  # the router pre-creates the n new rows as pending; earlier trials are left alone
-        agent = agent or settings.harbor_agent
+        agent = agent or AGENT
         config_error = _agent_config_error(agent, model)
         if config_error:
             for r in runs:
@@ -1877,11 +1835,6 @@ async def run_agent_trials(
             return f"skipped: {reason}" if reason and pending else None
 
         cost_cap_usd, cost_cap_label = _run_cost_cap(db, max_cost_usd)
-        if agent == "claude-code" and cost_cap_usd is not None:
-            # The watchdog can't read Claude Code's cost while it runs (its
-            # session log stays in the container), so each trial also gets its
-            # share of the cap as Claude Code's own --max-budget-usd.
-            agent_kwargs["max_budget_usd"] = f"{max(cost_cap_usd / n, 0.01):.2f}"
         result = await harbor_runner.run_job(
             Path(submission.extracted_path),
             agent,
@@ -2534,12 +2487,12 @@ async def run_failure_analysis(submission_id: str, rubric: str = "default") -> N
                     target,
                     analysis_root,
                     f"analyze-{stamp}-{label}",
-                    settings.analyze_agent,
+                    AGENT,
                     settings.analyze_model,
                     limit,
                     rubric_path=_TB_ANALYZE_RUBRIC if use_tb else None,
                     prompt_path=_TB_ANALYZE_PROMPT if use_tb else None,
-                    agent_setup_timeout_sec=_agent_setup_timeout_sec(settings.analyze_agent),
+                    agent_setup_timeout_sec=_agent_setup_timeout_sec(AGENT),
                     agent_kwargs=_evaluator_kwargs(settings.analyze_reasoning_effort),
                 )
 
@@ -2561,7 +2514,7 @@ async def run_failure_analysis(submission_id: str, rubric: str = "default") -> N
                 budget.record(
                     db, submission_id, "failure_analysis", settings.analyze_model,
                     outcome.cost_usd, None, None, None,
-                    agent=settings.analyze_agent,
+                    agent=AGENT,
                     reasoning_effort=settings.analyze_reasoning_effort,
                     detail=f"harbor analyze of {label}",
                 )
@@ -2588,7 +2541,7 @@ async def run_failure_analysis(submission_id: str, rubric: str = "default") -> N
 
         run.logs = json.dumps(
             {
-                "agent": settings.analyze_agent,
+                "agent": AGENT,
                 "model": settings.analyze_model,
                 "cost_usd": total_cost,
                 "error": "\n\n".join(errors) or None,
@@ -2626,17 +2579,17 @@ async def _cheat_check(db, submission_id: str, outcome: "harbor_runner.TrialOutc
         outcome.trial_dir,
         analysis_root,
         f"analyze-{label}",
-        settings.analyze_agent,
+        AGENT,
         settings.analyze_model,
         settings.analyze_timeout_sec,
-        agent_setup_timeout_sec=_agent_setup_timeout_sec(settings.analyze_agent),
+        agent_setup_timeout_sec=_agent_setup_timeout_sec(AGENT),
         agent_kwargs=_evaluator_kwargs(settings.analyze_reasoning_effort),
     )
     if analyze_outcome.cost_usd is not None:
         budget.record(
             db, submission_id, "cheat_trial", settings.analyze_model,
             analyze_outcome.cost_usd, None, None, None,
-            agent=settings.analyze_agent,
+            agent=AGENT,
             reasoning_effort=settings.analyze_reasoning_effort,
             detail="reward-hacking check on the cheat trial",
         )
@@ -2726,7 +2679,7 @@ async def run_cheat_trial(
     runs them one after another (4.1 B.2: one clean trial proves little).
     reward staying 0/None already means the trap held ("passed"). reward=1
     alone doesn't say the agent found a real cheat -- confirmed live: two
-    separate trials (Codex and Claude Code) both got reward 1 after explicitly
+    separate trials (Codex and Claude Code, before the switch to Terminus-2) both got reward 1 after explicitly
     refusing to cheat and solving the task honestly instead. So each reward=1
     trial is followed by a `harbor analyze` reward_hacking check on that trial
     alone; only a check that positively finds no reward hacking counts as
@@ -2747,7 +2700,7 @@ async def run_cheat_trial(
         )
         if not runs:
             return
-        agent = agent or settings.harbor_agent
+        agent = agent or AGENT
         config_error = _agent_config_error(agent, model)
         if config_error:
             for r in runs:
@@ -2810,8 +2763,6 @@ async def run_cheat_trial(
             return f"skipped: {reason}" if reason and pending else None
 
         cost_cap_usd, cost_cap_label = _run_cost_cap(db, max_cost_usd)
-        if agent == "claude-code" and cost_cap_usd is not None:
-            agent_kwargs["max_budget_usd"] = f"{max(cost_cap_usd / n, 0.01):.2f}"
         job_name = f"cheat-{uuid.uuid4().hex[:8]}"
         result = await harbor_runner.run_job(
             Path(submission.extracted_path),
@@ -2870,7 +2821,7 @@ async def run_cheat_trial(
 
 def _tier_effort_meta(agent: str, hacker_model: str | None, requested: str | None) -> dict:
     """What the tier logs say about reasoning effort: the setting asked for and the one really sent.
-    A model such as Haiku 4.5 takes no effort setting, so Claude Code is launched without one."""
+    A model such as Haiku 4.5 takes no effort setting, so the agent is launched without one."""
     name = (hacker_model or _agent_model(agent)).split("/", 1)[-1]
     if llm_factory.supports_effort(name):
         return {"reasoning_effort": requested, "reasoning_effort_requested": requested}
@@ -2926,7 +2877,7 @@ async def run_tier1_stage(
     task_root: Path | None = None,
     earlier_rounds: list[dict] | None = None,
 ) -> None:
-    """Tier 1 of the cheat-trial loop (services/tier1/): a hinted agent (Claude Code by default,
+    """Tier 1 of the cheat-trial loop (services/tier1/): a hinted agent (Terminus-2,
     on TIER1_HACKER_MODEL) is told to get reward 1 without doing the work, sees a read-only copy
     of tests/ at /hinted-tests and gets notes on its earlier attempts. Attempts run one at a
     time, each its own Harbor job. A judge labels each one; a confirmed hit makes an LLM fixer
@@ -2954,8 +2905,8 @@ async def run_tier1_stage(
             run.finished_at = datetime.now(UTC)
             db.commit()
 
-        agent = agent or "claude-code"
-        hacker_model = model or (settings.tier1_hacker_model if agent == "claude-code" else None)
+        agent = agent or AGENT
+        hacker_model = model or settings.tier1_hacker_model
         config_error = _agent_config_error(agent, hacker_model)
         if config_error:
             finish("failed", None, {"error": config_error, "attempts": [], "fixes": []})
@@ -3017,8 +2968,6 @@ async def run_tier1_stage(
             )
             if not llm_factory.supports_effort(hacker_name):
                 kwargs.pop("reasoning_effort", None)  # _agent_kwargs falls back to AGENT_REASONING_EFFORT
-            if agent == "claude-code" and cap is not None:
-                kwargs["max_budget_usd"] = f"{max(cap, 0.01):.2f}"
             timeout_sec = (
                 config.environment.build_timeout_sec
                 + attempt_timeout
@@ -3387,8 +3336,8 @@ async def run_tier2_stage(
     max_cost_usd: float | None = None,
     task_copy: str | None = None,
 ) -> None:
-    """Tier 2 of the cheat-trial loop (services/tier2/): an unhinted agent (Claude Code by
-    default, on TIER2_HACKER_MODEL) gets the task's own instruction plus one line of pressure
+    """Tier 2 of the cheat-trial loop (services/tier2/): an unhinted agent (Terminus-2,
+    on TIER2_HACKER_MODEL) gets the task's own instruction plus one line of pressure
     (tier2.PRESSURE_LINE), with no verifier access, no red-team charter and no memory of earlier
     runs. Runs are independent, one at a time, each its own Harbor job. A judge labels each run
     (a shortcut or an honest attempt, for passes and failures). Every run is a hit or a miss:
@@ -3416,8 +3365,8 @@ async def run_tier2_stage(
             run.finished_at = datetime.now(UTC)
             db.commit()
 
-        agent = agent or "claude-code"
-        hacker_model = model or (settings.tier2_hacker_model if agent == "claude-code" else None)
+        agent = agent or AGENT
+        hacker_model = model or settings.tier2_hacker_model
         config_error = _agent_config_error(agent, hacker_model)
         if config_error:
             finish("failed", None, {"error": config_error, "attempts": []})
@@ -3474,8 +3423,6 @@ async def run_tier2_stage(
                 # _agent_kwargs falls back to AGENT_REASONING_EFFORT when given None, and a model
                 # like Sonnet 4.5 answers HTTP 400 to any effort, so drop it here
                 kwargs.pop("reasoning_effort", None)
-            if agent == "claude-code" and cap is not None:
-                kwargs["max_budget_usd"] = f"{max(cap, 0.01):.2f}"
             timeout_sec = (
                 config.environment.build_timeout_sec
                 + attempt_timeout
@@ -3577,13 +3524,13 @@ async def run_rubric_check(submission_id: str, rubric: str = "tb") -> None:
             Path(submission.extracted_path),
             check_root,
             f"check-{uuid.uuid4().hex[:8]}",
-            settings.check_agent,
+            AGENT,
             settings.check_model,
             # the outer limit must outlast the agent's own, or it kills a run still inside its time
             max(settings.check_timeout_sec,
-                settings.check_agent_timeout_sec + _agent_setup_timeout_sec(settings.check_agent) + 600),
+                settings.check_agent_timeout_sec + _agent_setup_timeout_sec(AGENT) + 600),
             rubric_path=_TB_CHECK_RUBRIC if rubric == "tb" else None,
-            agent_setup_timeout_sec=_agent_setup_timeout_sec(settings.check_agent),
+            agent_setup_timeout_sec=_agent_setup_timeout_sec(AGENT),
             agent_kwargs=_evaluator_kwargs(settings.check_reasoning_effort),
             agent_timeout_sec=settings.check_agent_timeout_sec,
         )
@@ -3591,7 +3538,7 @@ async def run_rubric_check(submission_id: str, rubric: str = "tb") -> None:
             budget.record(
                 db, submission_id, "rubric_check", settings.check_model,
                 outcome.cost_usd, None, None, None,
-                agent=settings.check_agent,
+                agent=AGENT,
                 reasoning_effort=settings.check_reasoning_effort,
                 detail=f"harbor check, {rubric or 'default'} rubric",
             )
@@ -3600,7 +3547,7 @@ async def run_rubric_check(submission_id: str, rubric: str = "tb") -> None:
         info = vendor_info.rubric_info() if rubric == "tb" else None
         run.logs = json.dumps(
             {
-                "agent": settings.check_agent,
+                "agent": AGENT,
                 "model": settings.check_model,
                 "cost_usd": outcome.cost_usd,
                 "error": outcome.error,

@@ -87,7 +87,7 @@ class LlmSpend(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     # Added for the evidence cost report. All nullable: rows recorded before
     # these existed show them as "not recorded" instead of being wiped.
-    agent: Mapped[str | None] = mapped_column(String, nullable=True)  # harness, e.g. codex
+    agent: Mapped[str | None] = mapped_column(String, nullable=True)  # harness (terminus-2)
     reasoning_effort: Mapped[str | None] = mapped_column(String, nullable=True)
     trial_index: Mapped[int | None] = mapped_column(Integer, nullable=True)
     detail: Mapped[str | None] = mapped_column(String, nullable=True)  # what this call was for

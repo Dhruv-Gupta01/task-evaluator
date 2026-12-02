@@ -485,8 +485,8 @@ class ChecksumInfo(BaseModel):
     consistent: bool | None = None
     mismatched: list[str] = []
     # Trials left out of the comparison because the platform changed their task
-    # copy on purpose (Codex baked into the Dockerfile), so their checksum
-    # legitimately differs. They are not evidence either way.
+    # copy on purpose (Codex baked into the Dockerfile, in trials from before
+    # the switch to Terminus-2), so their checksum legitimately differs. They are not evidence either way.
     not_comparable: list[str] = []
 
 

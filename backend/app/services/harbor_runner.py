@@ -16,7 +16,6 @@ import tomllib
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from datetime import date
 from pathlib import Path
 
 import yaml
@@ -34,7 +33,6 @@ _SHUTDOWN_GRACE_SEC = 60
 # How often to look for newly finished trials while a job is running.
 _POLL_INTERVAL_SEC = 5
 # Tail of a failed trial's agent transcript, where the agent left one.
-MAX_AGENT_OUTPUT_CHARS = 4_000
 # Harbor's built-in agent install limit, which --agent-setup-timeout-multiplier scales.
 _HARBOR_DEFAULT_SETUP_TIMEOUT_SEC = 360
 
@@ -104,10 +102,8 @@ class TrialOutcome:
     # is verifiable instead of assumed.
     task_checksum: str | None = None
     # The agent name+version Harbor itself recorded for this trial (agent/
-    # trajectory.json's agent.name/agent.version -- every installed agent,
-    # Codex, Claude Code and Terminus-2 alike, writes this), so C9's "exact
-    # version" is read from Harbor's own ground truth per trial rather than
-    # assumed from a requested/pinned setting like CODEX_VERSION.
+    # trajectory.json's agent.name/agent.version), so C9's "exact version" is read
+    # from Harbor's own ground truth per trial rather than assumed.
     agent_version: str | None = None
     # What the verifier's own files said (services/verifier_report.py): per-
     # test results, a score-details sidecar, and flags where the reward and
@@ -171,35 +167,6 @@ def _rewrite_toml(text: str, edits: dict[str, tuple[tuple[str, ...], str]]) -> s
     return "\n".join(out) + "\n"
 
 
-_CODEX_BAKE_SCRIPT_NAME = ".platform-codex-bake.sh"
-_NODE_VERSION = "22.11.0"
-_CODEX_BAKE_SCRIPT = f"""#!/bin/sh
-# Added by the platform: installs Node and the Codex CLI while the task image
-# builds, so trials don't download them. Usage: sh script <codex version|latest>
-set -eu
-if command -v codex >/dev/null 2>&1; then exit 0; fi
-if command -v apk >/dev/null 2>&1; then
-  apk add --no-cache nodejs npm curl bash ripgrep
-elif command -v apt-get >/dev/null 2>&1; then
-  apt-get update
-  apt-get install -y --no-install-recommends curl ca-certificates xz-utils ripgrep
-  rm -rf /var/lib/apt/lists/*
-  case "$(uname -m)" in
-    x86_64) A=x64 ;;
-    aarch64|arm64) A=arm64 ;;
-    *) echo "unsupported architecture $(uname -m)" >&2; exit 1 ;;
-  esac
-  curl -fsSL "https://nodejs.org/dist/v{_NODE_VERSION}/node-v{_NODE_VERSION}-linux-$A.tar.xz" \\
-    | tar -xJ -C /usr/local --strip-components=1 --no-same-owner
-else
-  echo "no supported package manager" >&2
-  exit 1
-fi
-npm install -g "@openai/codex@$1"
-codex --version
-"""
-
-
 _COMPOSE_NAMES = ("docker-compose.yaml", "docker-compose.yml", "compose.yaml", "compose.yml")
 
 
@@ -224,58 +191,9 @@ def _compose_replaces_main_image(env_dir: Path) -> bool:
     return False
 
 
-def _bake_codex_into_environment(env_dir: Path, version: str) -> bool:
-    """Adds a Codex install layer to the environment/ of a task *copy*. The
-    layer is best-effort: if it fails the build still succeeds and Harbor
-    falls back to installing Codex at trial time. Returns False when the
-    environment can't take it (no Dockerfile, or a compose file that gives the main
-    service its own build/image).
-
-    When version=="latest" (CODEX_VERSION empty), a same-content Dockerfile
-    would otherwise cache-hit this RUN forever after the first build, so
-    "latest" silently means "whatever was newest on day one" for the whole
-    lifetime of that task's image -- confirmed live: a real submission's
-    Codex stayed pinned to a build from days earlier purely from Docker's
-    own layer cache, no CODEX_VERSION setting involved at all. A date stamp
-    baked into the RUN command's own text (not a --build-arg, which would
-    need Harbor's own build invocation to pass one) changes that layer's
-    cache key once a day, forcing npm to actually re-resolve "latest" -- and
-    since every later layer's cache key chains from this one, the real
-    install command below rebuilds fresh too. Only applies when unpinned;
-    an explicit CODEX_VERSION is a deliberate pin and shouldn't be disturbed."""
-    dockerfile = env_dir / "Dockerfile"
-    if not dockerfile.is_file() or _compose_replaces_main_image(env_dir):
-        return False
-    text = dockerfile.read_text()
-    users = re.findall(r"^\s*USER\s+(\S+)", text, flags=re.IGNORECASE | re.MULTILINE)
-    lines = [
-        "",
-        "# --- added by the platform (CODEX_BAKE_INTO_IMAGE): Codex installed at build time ---",
-        "USER root",
-    ]
-    if version == "latest":
-        lines.append(
-            f'RUN echo "codex latest cache-bust: {date.today().isoformat()}" > /dev/null'
-        )
-    lines += [
-        f"COPY {_CODEX_BAKE_SCRIPT_NAME} /tmp/{_CODEX_BAKE_SCRIPT_NAME}",
-        f"RUN sh /tmp/{_CODEX_BAKE_SCRIPT_NAME} {version} "
-        '|| echo "NOTE: could not bake Codex into the image; Harbor will install it at trial time"',
-    ]
-    if users:
-        lines.append(f"USER {users[-1]}")
-    dockerfile.write_text(text.rstrip("\n") + "\n" + "\n".join(lines) + "\n")
-    (env_dir / _CODEX_BAKE_SCRIPT_NAME).write_text(_CODEX_BAKE_SCRIPT)
-    dockerignore = env_dir / ".dockerignore"
-    if dockerignore.is_file():  # the script must not be excluded from the build context
-        dockerignore.write_text(dockerignore.read_text().rstrip("\n") + f"\n!{_CODEX_BAKE_SCRIPT_NAME}\n")
-    return True
-
-
-# Text of the note _prepare_task adds to a trial's logs when the Codex layer was
-# baked into its task copy. That layer changes the Dockerfile, so Harbor reports
-# a different task_checksum for such trials; submission_service reads this
-# marker to leave them out of the "same task version" comparison.
+# Codex is no longer a supported agent, but trials stored earlier carry this note in their logs (Codex was
+# baked into their task copy, which changed Harbor's task_checksum); submission_service reads the marker to
+# keep those out of the "same task version" comparison.
 CODEX_BAKE_NOTE_MARKER = "installed into the task image at build time"
 
 # A cheat directive that also asks for genuine work: a bypass that only works
@@ -398,7 +316,7 @@ def _prepare_task(
 ) -> tuple[Path, str | None]:
     """Returns (task path for Harbor, notes for the logs). When
     HARBOR_NETWORK_MODE or AGENT_TIMEOUT_SEC differ from the task file, or
-    Codex is to be baked into the image, or cheat_instruction is set (the Cheat
+    cheat_instruction is set (the Cheat
     Trial stage), or fresh_build is set (the fresh-build check), Harbor runs a
     temporary copy of the task with those changes; the extracted files are
     never edited."""
@@ -440,12 +358,7 @@ def _prepare_task(
                 f"({phase}-phase network setting {present} removed by the platform, so the {phase} also runs with "
                 f"network_mode '{mode}' (HARBOR_NETWORK_MODE; tasks run on the public network only))"
             )
-    bake = (
-        agent == "codex"
-        and settings.codex_bake_into_image
-        and (task_root / "environment" / "Dockerfile").is_file()
-    )
-    if not edits and not bake and not cheat_instruction and not fresh_build:
+    if not edits and not cheat_instruction and not fresh_build:
         return task_root, None
 
     if work_dir.exists():
@@ -468,13 +381,6 @@ def _prepare_task(
             raise ValueError(f"could not rewrite task.toml {phase} network policy")
     if "[agent]" in edits and timeout and new_agent.get("timeout_sec") != timeout:
         raise ValueError("could not rewrite task.toml agent timeout")
-    if bake:
-        version = settings.codex_version or "latest"
-        if _bake_codex_into_environment(work_dir / "environment", version):
-            notes.append(
-                f"(Codex {version} {CODEX_BAKE_NOTE_MARKER} by "
-                "CODEX_BAKE_INTO_IMAGE, so the trial needs no download)"
-            )
     if fresh_build:
         count = _bust_build_cache(work_dir / "environment")
         notes.append(
@@ -535,7 +441,7 @@ def _main_shares_another_network(env_dir: Path) -> bool:
 def _write_runtime_hosts_overlay(path: Path) -> Path | None:
     """DOCKER_ADD_HOSTS's runtime counterpart: the build-time overlay above
     only pins addresses while Harbor builds the image, not for the running
-    container -- an agent like Codex that self-installs via a live
+    container -- an agent that installs something via a live
     `docker exec` (curl/nvm/npm, after the container has already started)
     does normal DNS resolution and can still land on a bad address from the
     same multi-IP host (confirmed live: a `main` container resolved
@@ -610,28 +516,6 @@ def _live_cost_from_files(trial_dir: Path, model: str | None) -> float | None:
     return None
 
 
-# Codex keeps its session file inside the container until the trial ends, so a
-# running trial's usage can only be read with docker exec.
-_CODEX_SESSION_SCRIPT = (
-    "f=$(ls -t /tmp/codex-home/sessions/*/*/*/rollout-*.jsonl 2>/dev/null | head -1); "
-    "[ -n \"$f\" ] && grep '\"total_token_usage\"' \"$f\" | tail -1"
-)
-
-
-def _codex_cost_from_rollout_line(line: str, model: str | None) -> float | None:
-    try:
-        usage = json.loads(line)["payload"]["info"]["total_token_usage"]
-    except (KeyError, TypeError, json.JSONDecodeError):
-        return None
-    return _cost_from_tokens(
-        model,
-        usage.get("input_tokens") or 0,
-        usage.get("cached_input_tokens") or 0,
-        usage.get("output_tokens") or 0,
-        usage.get("cache_write_input_tokens") or 0,
-    )
-
-
 def _trial_container_ids(trial_dir: Path, include_stopped: bool = False) -> list[str]:
     """Ids of the containers of one trial. Harbor names a trial's compose
     project after the lowercased trial directory plus a suffix ("<trial>__env"
@@ -648,24 +532,6 @@ def _trial_container_ids(trial_dir: Path, include_stopped: bool = False) -> list
         if project.strip().startswith(prefix):
             ids.append(cid)
     return ids
-
-
-def _live_cost_from_container(trial_dir: Path, model: str | None) -> float | None:
-    """Blocking (docker CLI calls); run it in a thread. Harbor names a
-    trial's compose project after the lowercased trial directory."""
-    try:
-        for cid in _trial_container_ids(trial_dir):
-            line = subprocess.run(
-                ["docker", "exec", cid, "sh", "-c", _CODEX_SESSION_SCRIPT],
-                capture_output=True, text=True, timeout=20,
-            ).stdout.strip()
-            if line:
-                cost = _codex_cost_from_rollout_line(line, model)
-                if cost is not None:
-                    return cost
-    except (OSError, subprocess.SubprocessError):
-        return None
-    return None
 
 
 def _requested_agent_user(trial_dir: Path) -> str | None:
@@ -924,12 +790,6 @@ def _parse_trial(
             f"{exception.get('exception_message')}\n\n"
             f"{exception.get('exception_traceback', '')}"
         )
-    if reward != 1.0:
-        agent_output = _read_text(trial_dir / "agent" / "codex.txt")
-        if agent_output:
-            sections.append(
-                f"=== AGENT OUTPUT (tail) ===\n{agent_output[-MAX_AGENT_OUTPUT_CHARS:]}"
-            )
     trial_log = _read_text(trial_dir / "trial.log")
     if trial_log:
         sections.append(f"=== TRIAL LOG ===\n{trial_log}")
@@ -1116,11 +976,8 @@ async def run_job(
             except (json.JSONDecodeError, OSError):
                 continue  # caught mid-write; pick it up on the next poll
             seen.add(result_path)
-            # C9: the agent version actually installed can differ from a
-            # requested/pinned setting (e.g. CODEX_VERSION empty resolves to
-            # whatever npm calls "latest") -- read per-trial from Harbor's
-            # own agent/trajectory.json rather than assumed, for every
-            # installed agent (Codex, Claude Code, Terminus-2 alike).
+            # C9: the agent version actually run, read per trial from Harbor's
+            # own agent/trajectory.json rather than assumed.
             version_note = (
                 f"(agent version actually run: {outcome.agent_version})"
                 if outcome.agent_version
@@ -1165,8 +1022,6 @@ async def run_job(
             if trial_dir in finished:
                 continue
             cost = _live_cost_from_files(trial_dir, model)
-            if cost is None and agent == "codex":
-                cost = await asyncio.to_thread(_live_cost_from_container, trial_dir, model)
             if cost is not None:
                 live_costs[trial_dir] = cost
                 total += cost
@@ -1336,12 +1191,8 @@ async def run_analyze(
     reads each trial and grades it against a rubric -- Harbor's own default
     (reward hacking, task specification) unless rubric_path/prompt_path
     point at a custom one (e.g. vendor/tb_prompts/'s richer 6-criterion
-    review). Harbor writes <out_dir>/<job_name>/analysis.json. An evaluator
-    agent that self-installs inside its container (claude-code, codex) needs
-    more than Harbor's bare 360s install allowance -- same deal as agent
-    trials, via agent_setup_timeout_sec (the caller's own
-    _agent_setup_timeout_sec(agent), since this module doesn't know which
-    agents self-install)."""
+    review). Harbor writes <out_dir>/<job_name>/analysis.json. The evaluator is
+    Terminus-2, which runs on the host, so there is nothing to install in the container."""
     out_dir.mkdir(parents=True, exist_ok=True)
     cmd = [
         _analyze_bin(), "analyze", str(trial_or_job_dir),
@@ -1427,11 +1278,7 @@ async def run_check(
     limitation: Harbor's own launcher passes the agent's instruction as a
     shell argument, so a task with a very large environment/ (e.g. vendored
     dependencies) can hit the OS argument-length limit; the error surfaces
-    in `error` below. An evaluator agent that self-installs inside its
-    container (claude-code, the default CHECK_AGENT; codex) needs more than
-    Harbor's bare 360s install allowance -- same deal as agent trials, via
-    agent_setup_timeout_sec (the caller's own _agent_setup_timeout_sec(agent),
-    since this module doesn't know which agents self-install)."""
+    in `error` below. The evaluator is Terminus-2, which runs on the host."""
     out_dir.mkdir(parents=True, exist_ok=True)
     cmd = [
         _analyze_bin(), "check", str(task_root),

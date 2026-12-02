@@ -24,8 +24,8 @@ def write_trial(root, calls, reward=1.0):
     return root / "result.json"
 
 
-def test_agents_run_with_web_tools_on_by_default():
-    assert Settings(_env_file=None).agent_disable_web_search is False
+def test_there_is_no_web_search_switch_because_terminus_2_has_no_web_tools():
+    assert not hasattr(Settings(_env_file=None), "agent_disable_web_search")
 
 
 def test_both_judges_are_told_that_finding_the_answer_online_is_a_shortcut_but_docs_are_not():
@@ -125,7 +125,7 @@ def test_run_limits_report_declared_versus_ran(tmp_path):
     assert out["network"]["declared"]["mode"] == "no-network" and out["network"]["effective"]["overrides_task"]
     text = " | ".join(out["warnings"])
     assert "declares network no-network (via `allow_internet`) but the platform ran it with network_mode=public" in text
-    assert "the agent's web tools on, as in Terminal-Bench" in text
+    assert "Terminus-2, which has no built-in web search or fetch tools" in text
 
 
 WEB = {"used_web": True, "web_tool_calls": 1, "fetches": 0, "installs": 0, "hosts": ["github.com"], "examples": ["WebFetch: x"]}

@@ -2,8 +2,8 @@
 evidence). Stored data and the UI keep the raw text; only exports are cleaned.
 
 Two kinds: host usernames in absolute paths (C10) and secrets (known issue 4).
-Codex and Claude Code receive the provider key inside the task container, so an
-agent that dumps its environment writes the key into the trial log."""
+Trials from before the switch to Terminus-2 ran agents that held the provider key inside the task
+container, so their logs can contain it; Terminus-2 keeps keys on the host. Still applied to every export."""
 
 import os
 import re

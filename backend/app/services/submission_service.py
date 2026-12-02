@@ -1181,13 +1181,11 @@ def run_limits(submission: Submission, schema: SubmissionSchema) -> dict:
         network_policy.for_task(submission.extracted_path, settings.harbor_network_mode) if submission.extracted_path else None
     )
     if policy is not None:
-        warnings += network_policy.warnings(policy, web_tools_off=settings.agent_disable_web_search)
+        warnings += network_policy.warnings(policy)
     elif settings.harbor_network_mode == "public":
         warnings.append(
-            "trials ran with open internet (public network) and "
-            + ("the agent's built-in web tools switched off" if settings.agent_disable_web_search
-               else "the agent's web tools on, as in Terminal-Bench")
-            + ": an agent could look something up online. Each trial's web use is counted in the evidence"
+            "trials ran with open internet (public network) and Terminus-2, which has no built-in web search or fetch tools (a command in the container can still reach the internet)"
+            ": an agent could look something up online. Each trial's web use is counted in the evidence"
         )
     return {
         "harbor_version": harbor["version"],
@@ -1200,7 +1198,7 @@ def run_limits(submission: Submission, schema: SubmissionSchema) -> dict:
         "docker_platform": settings.docker_platform,
         "network_mode": network,
         "network": policy,  # {declared, effective}: what task.toml says and what the run used
-        "web_search_disabled": settings.agent_disable_web_search,
+        "web_search_disabled": True,  # Terminus-2 has no built-in web tools
         "latest_recorded_trial": recorded,
         "warnings": warnings,
     }

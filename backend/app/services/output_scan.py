@@ -2,8 +2,8 @@
 coding agent could work are kept and reused by the submitted code while it is graded, so a hosted model answers
 instead of the thing being graded.)
 
-Claude Code and Codex are given the platform's provider key inside their container, so an agent can write it into
-a file, or write code that reads a provider key from the environment and calls a provider's API. Harbor collects
+A provider key can end up in what the agent leaves behind (a file, or code that reads a provider key from the
+environment and calls a provider's API). Harbor collects
 the agent's output under <trial>/artifacts; this reads it as text and reports three things:
 
   keys      key-shaped strings, by kind (the same patterns redaction.py uses)

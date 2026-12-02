@@ -58,18 +58,17 @@ def test_for_task_reads_the_file(tmp_path):
 def test_warnings_say_declared_versus_ran_and_the_open_internet_conditions(tmp_path):
     (tmp_path / "task.toml").write_text('[environment]\nallow_internet = false\n[verifier]\nnetwork_mode = "no-network"\n')
     info = np_.for_task(tmp_path, "public")
-    text = " | ".join(np_.warnings(info, web_tools_off=False))
+    text = " | ".join(np_.warnings(info))
     assert "declares network no-network (via `allow_internet`) but the platform ran it with network_mode=public" in text
     assert "sets its own verifier-phase network policy (no-network); the platform overrides it to public" in text
-    assert "open internet (public network) and the agent's web tools on, as in Terminal-Bench" in text
-    assert "web tools switched off" in " | ".join(np_.warnings(info, web_tools_off=True)).replace("built-in ", "")
+    assert "open internet (public network) and Terminus-2, which has no built-in web search or fetch tools" in text
 
 
 def test_a_task_that_declares_nothing_gets_only_the_open_internet_note(tmp_path):
     (tmp_path / "task.toml").write_text('[task]\nname = "x"\n')
-    notes = np_.warnings(np_.for_task(tmp_path, "public"), web_tools_off=False)
+    notes = np_.warnings(np_.for_task(tmp_path, "public"))
     assert len(notes) == 1 and notes[0].startswith("trials ran with open internet")
-    assert np_.warnings(None, False) == []
+    assert np_.warnings(None) == []
 
 
 # ---- the run itself: every phase on the public network --------------------------------------

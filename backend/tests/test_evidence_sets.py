@@ -1,8 +1,8 @@
 """Evidence sets (from the post-fixes branch, batch 6) and rule 15.36.
 
-The standard set is 3 trials of the main agent (HARBOR_AGENT with its .env model) followed by Failure Analysis on
-the TB rubric; a second model family (SECOND_AGENT / SECOND_AGENT_MODEL, 3 more trials) is optional and off unless
-asked for (`second=true`). The cheap set is 2 trials of CHEAP_AGENT / CHEAP_AGENT_MODEL. Trials are appended to the
+Every trial runs Terminus-2. The standard set is 3 trials of the main model (its .env model) followed by Failure
+Analysis on the TB rubric; a second model family (SECOND_AGENT_MODEL, 3 more trials) is optional and off unless
+asked for (`second=true`). The cheap set is 2 trials of CHEAP_AGENT_MODEL. Trials are appended to the
 existing ones. Rule 15.36 warns when the cheap model solved the task, and the per-model breakdown keeps a pass rate
 made of several models readable. Harbor and the agents are faked, so nothing is spent."""
 
@@ -27,55 +27,52 @@ from app.services import task_runner
 @pytest.fixture
 def agents(monkeypatch):
     s = get_settings()
-    monkeypatch.setattr(s, "harbor_agent", "claude-code")
-    monkeypatch.setattr(s, "second_agent", "codex")
     monkeypatch.setattr(s, "second_agent_model", "openai/gpt-6-luna")
-    monkeypatch.setattr(s, "cheap_agent", "claude-code")
     monkeypatch.setattr(s, "cheap_agent_model", "anthropic/claude-haiku-5-5")
     return s
 
 
+T2 = "terminus-2"
+
+
 # ---- which trials a set runs ---------------------------------------------------------------------------
 
-def test_the_standard_set_is_the_main_agent_only_unless_the_second_family_is_asked_for(agents):
-    assert task_runner.evidence_pairs("standard") == [{"agent": "claude-code", "model": None, "n": 3}]
+def test_the_standard_set_is_the_main_model_only_unless_the_second_family_is_asked_for(agents):
+    assert task_runner.evidence_pairs("standard") == [{"agent": T2, "model": None, "n": 3}]
     assert task_runner.evidence_pairs("standard", second=True) == [
-        {"agent": "claude-code", "model": None, "n": 3},
-        {"agent": "codex", "model": "openai/gpt-6-luna", "n": 3},
+        {"agent": T2, "model": None, "n": 3},
+        {"agent": T2, "model": "openai/gpt-6-luna", "n": 3},
     ]
 
 
-def test_the_pickers_choose_both_families(agents):
-    pairs = task_runner.evidence_pairs("standard", second=True, agent="codex", model="openai/gpt-6-astra",
-                                       second_agent="claude-code", second_model="anthropic/claude-sonnet-5-5")
+def test_the_pickers_choose_both_models(agents):
+    pairs = task_runner.evidence_pairs("standard", second=True, model="openai/gpt-6-astra",
+                                       second_model="anthropic/claude-sonnet-5-5")
     assert pairs == [
-        {"agent": "codex", "model": "openai/gpt-6-astra", "n": 3},
-        {"agent": "claude-code", "model": "anthropic/claude-sonnet-5-5", "n": 3},
+        {"agent": T2, "model": "openai/gpt-6-astra", "n": 3},
+        {"agent": T2, "model": "anthropic/claude-sonnet-5-5", "n": 3},
     ]
 
 
-def test_a_second_agent_picked_without_a_model_uses_that_agents_own_default(agents):
-    # SECOND_AGENT_MODEL belongs to SECOND_AGENT (codex, an openai model), so it must not go to claude-code
-    pairs = task_runner.evidence_pairs("standard", second=True, second_agent="claude-code")
-    assert pairs[1] == {"agent": "claude-code", "model": None, "n": 3}
-    assert task_runner.evidence_pairs("standard", second=True, second_agent="codex")[1]["model"] == "openai/gpt-6-luna"
+def test_every_pair_is_terminus_2_whatever_agent_is_sent(agents):
+    pairs = task_runner.evidence_pairs("standard", second=True, agent="codex")
+    assert {p["agent"] for p in pairs} == {T2}
 
 
 def test_the_cheap_set_ignores_the_pickers(agents):
-    assert task_runner.evidence_pairs("cheap", agent="codex", model="openai/gpt-6-astra") == [
-        {"agent": "claude-code", "model": "anthropic/claude-haiku-5-5", "n": 2}
+    assert task_runner.evidence_pairs("cheap", model="openai/gpt-6-astra") == [
+        {"agent": T2, "model": "anthropic/claude-haiku-5-5", "n": 2}
     ]
 
 
-def test_no_second_agent_set_means_no_second_pair(agents, monkeypatch):
-    monkeypatch.setattr(agents, "second_agent", "")
+def test_no_second_model_set_means_no_second_pair(agents, monkeypatch):
+    monkeypatch.setattr(agents, "second_agent_model", "")
     assert len(task_runner.evidence_pairs("standard", second=True)) == 1
+    assert len(task_runner.evidence_pairs("standard", second=True, second_model="openai/gpt-6-sol")) == 2
 
 
 def test_the_cheap_set(agents):
-    assert task_runner.evidence_pairs("cheap") == [
-        {"agent": "claude-code", "model": "anthropic/claude-haiku-5-5", "n": 2}
-    ]
+    assert task_runner.evidence_pairs("cheap") == [{"agent": T2, "model": "anthropic/claude-haiku-5-5", "n": 2}]
 
 
 # ---- running a set ----------------------------------------------------------------------------------------
@@ -119,7 +116,7 @@ def world(tmp_path, monkeypatch, agents):
 def test_standard_set_appends_three_trials_then_failure_analysis(world):
     asyncio.run(task_runner.run_evidence_set("s1", "standard"))
     assert world.calls.trials == [
-        {"n": 3, "append": True, "agent": "claude-code", "model": None, "cap": None, "pending": [1, 2, 3]}
+        {"n": 3, "append": True, "agent": T2, "model": None, "cap": None, "pending": [1, 2, 3]}
     ]
     assert world.calls.analysis == ["tb"]
     status, doc = world.state()
@@ -129,8 +126,8 @@ def test_standard_set_appends_three_trials_then_failure_analysis(world):
 
 def test_standard_set_with_the_second_family_splits_the_cap(world):
     asyncio.run(task_runner.run_evidence_set("s1", "standard", max_cost_usd=10.0, second=True))
-    assert [(c["agent"], c["cap"], c["pending"]) for c in world.calls.trials] == [
-        ("claude-code", 5.0, [1, 2, 3]), ("codex", 5.0, [4, 5, 6]),
+    assert [(c["model"], c["cap"], c["pending"]) for c in world.calls.trials] == [
+        (None, 5.0, [1, 2, 3]), ("openai/gpt-6-luna", 5.0, [4, 5, 6]),
     ]
     assert world.calls.analysis == ["tb"]
 
@@ -143,12 +140,21 @@ def test_cheap_set_runs_two_trials_and_no_analysis(world):
 
 def test_a_pair_that_is_not_set_up_is_skipped_and_fails_the_set(world, monkeypatch):
     monkeypatch.setattr(task_runner, "_agent_config_error",
-                        lambda agent, model=None: "needs OPENAI_API_KEY" if agent == "codex" else None)
+                        lambda agent, model=None: "needs OPENAI_API_KEY" if (model or "").startswith("openai/") else None)
     asyncio.run(task_runner.run_evidence_set("s1", "standard", second=True))
-    assert [c["agent"] for c in world.calls.trials] == ["claude-code"]
+    assert [c["model"] for c in world.calls.trials] == [None]
     status, doc = world.state()
     assert status == "failed" and doc["pairs"][1]["status"] == "not run: needs OPENAI_API_KEY"
     assert world.calls.analysis == ["tb"]  # the trials that ran are still analysed
+
+
+def test_a_missing_provider_key_is_named(monkeypatch):
+    s = get_settings()
+    monkeypatch.setattr(s, "openai_api_key", None)
+    monkeypatch.setattr(s, "anthropic_api_key", "k")
+    assert "OPENAI_API_KEY" in task_runner._agent_config_error(T2, "openai/gpt-6-luna")
+    assert task_runner._agent_config_error(T2, "anthropic/claude-haiku-5-5") is None
+    assert task_runner._agent_config_error("codex", None) == "agent must be terminus-2"
 
 
 def test_the_endpoint_checks_its_arguments(monkeypatch):
@@ -160,12 +166,11 @@ def test_the_endpoint_checks_its_arguments(monkeypatch):
     with pytest.raises(HTTPException) as e:
         asyncio.run(router.trigger_evidence_set("s1", which="cheap", max_cost_usd=-1, db=None))
     assert e.value.status_code == 400
-    with pytest.raises(HTTPException) as e:
-        asyncio.run(router.trigger_evidence_set("s1", which="standard", second_agent="gpt", db=None))
+    with pytest.raises(HTTPException) as e:  # codex and claude-code are gone: terminus-2 only
+        asyncio.run(router.trigger_evidence_set("s1", which="standard", agent="claude-code", db=None))
     assert e.value.status_code == 400
-    with pytest.raises(HTTPException) as e:  # a codex run takes openai/* models only
-        asyncio.run(router.trigger_evidence_set("s1", which="standard", second_agent="codex",
-                                                second_model="anthropic/claude-haiku-5-5", db=None))
+    with pytest.raises(HTTPException) as e:
+        asyncio.run(router.trigger_evidence_set("s1", which="standard", second_model="not a model!", db=None))
     assert e.value.status_code == 400
 
 
@@ -182,11 +187,11 @@ def test_the_endpoint_passes_second_through(monkeypatch, agents):
         coro.close()
 
     monkeypatch.setattr(router.task_queue, "submit", fake_submit)
-    out = asyncio.run(router.trigger_evidence_set("s1", which="standard", second=True, agent="claude-code",
-                                                  second_agent="codex", second_model="openai/gpt-6-astra", db=None))
+    out = asyncio.run(router.trigger_evidence_set("s1", which="standard", second=True, agent=T2,
+                                                  second_model="openai/gpt-6-astra", db=None))
     assert seen["key"] == "s1:agent"
-    assert json.loads(out["pairs"]) == [{"agent": "claude-code", "model": None, "n": 3},
-                                        {"agent": "codex", "model": "openai/gpt-6-astra", "n": 3}]
+    assert json.loads(out["pairs"]) == [{"agent": T2, "model": None, "n": 3},
+                                        {"agent": T2, "model": "openai/gpt-6-astra", "n": 3}]
 
 
 # ---- the per-model breakdown and 15.36 -----------------------------------------------------------------------
@@ -198,26 +203,26 @@ def trial(i, reward, agent, model):
 
 
 def test_a_trials_agent_and_model_come_from_its_command():
-    assert rr.trial_agent_model(trial(0, 1, "codex", "openai/gpt-6-luna")) == ("codex", "openai/gpt-6-luna")
+    assert rr.trial_agent_model(trial(0, 1, "terminus-2", "openai/gpt-6-luna")) == ("terminus-2", "openai/gpt-6-luna")
     assert rr.trial_agent_model(SimpleNamespace(logs="no command here")) == (None, None)
 
 
 def test_the_breakdown_groups_finished_trials_by_agent_and_model():
-    runs = [trial(0, 1, "claude-code", "anthropic/claude-fable-5-1"), trial(1, 0, "claude-code", "anthropic/claude-fable-5-1"),
-            trial(2, 0, "codex", "openai/gpt-6-luna"),
-            SimpleNamespace(**{**vars(trial(3, None, "codex", "openai/gpt-6-luna")), "status": "running"})]
+    runs = [trial(0, 1, "terminus-2", "anthropic/claude-fable-5-1"), trial(1, 0, "terminus-2", "anthropic/claude-fable-5-1"),
+            trial(2, 0, "terminus-2", "openai/gpt-6-luna"),
+            SimpleNamespace(**{**vars(trial(3, None, "terminus-2", "openai/gpt-6-luna")), "status": "running"})]
     assert rr.model_breakdown(runs) == [
-        {"agent": "claude-code", "model": "anthropic/claude-fable-5-1", "passed": 1, "n": 2},
-        {"agent": "codex", "model": "openai/gpt-6-luna", "passed": 0, "n": 1},
+        {"agent": "terminus-2", "model": "anthropic/claude-fable-5-1", "passed": 1, "n": 2},
+        {"agent": "terminus-2", "model": "openai/gpt-6-luna", "passed": 0, "n": 1},
     ]
 
 
 def test_15_36_warns_when_the_cheap_model_solved_it(agents):
     cheap = "anthropic/claude-haiku-5-5"
-    lines = rr.rule_cheap_model([trial(0, 1, "claude-code", cheap), trial(1, 0, "claude-code", cheap)])
+    lines = rr.rule_cheap_model([trial(0, 1, "terminus-2", cheap), trial(1, 0, "terminus-2", cheap)])
     assert len(lines) == 1 and lines[0].startswith("15.36:") and "1 of 2 passed" in lines[0]
-    assert rr.rule_cheap_model([trial(0, 0, "claude-code", cheap)]) == []
-    assert rr.rule_cheap_model([trial(0, 1, "claude-code", "anthropic/claude-fable-5-1")]) == []
+    assert rr.rule_cheap_model([trial(0, 0, "terminus-2", cheap)]) == []
+    assert rr.rule_cheap_model([trial(0, 1, "terminus-2", "anthropic/claude-fable-5-1")]) == []
 
 
 def test_the_schema_carries_the_breakdown_the_set_and_15_36(agents, tmp_path):
@@ -227,7 +232,7 @@ def test_the_schema_carries_the_breakdown_the_set_and_15_36(agents, tmp_path):
     Base.metadata.create_all(engine)
     db = sessionmaker(bind=engine)()
     db.add(Submission(id="s1", task_name="t", uploaded_at=datetime.now(UTC), zip_path="x", extracted_path=None))
-    for t in (trial(0, 1, "claude-code", "anthropic/claude-fable-5-1"), trial(1, 1, "claude-code", "anthropic/claude-haiku-5-5")):
+    for t in (trial(0, 1, "terminus-2", "anthropic/claude-fable-5-1"), trial(1, 1, "terminus-2", "anthropic/claude-haiku-5-5")):
         db.add(Run(submission_id="s1", kind="agent", run_index=t.run_index, status=t.status, reward=t.reward, logs=t.logs))
     db.add(Run(submission_id="s1", kind="evidence_runs", run_index=0, status="passed",
                logs=json.dumps({"set": "cheap", "second": False, "cost_cap": None, "pairs": []})))

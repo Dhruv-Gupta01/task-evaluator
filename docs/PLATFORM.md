@@ -126,7 +126,7 @@ three probes, Tier 0's solution-based probes (G13, G16, G22, G23, G24, G28 to G3
 | **Valid-Variant Probe** | A judge proposes up to 4 other correct forms of each solution's answer, each quoting an instruction sentence; each runs through the real grader. A rejection suggests the grader is too strict. | Oracle, judge | advisory |
 | **Weak-Answer Probe** | A judge breaks one stated rule at a time in each solution's answer (also k-of-n corruption, blank fields, forbidden libraries, NaN values); a broken answer that still scores 1 means a rule is not enforced. | Oracle, judge | advisory |
 | **Tier 0: Static Probes** | Scripted fake agents run against a replica of the task's verifier, plus probes judged by a real Harbor Oracle trial ([section 7](#7-tier-0-probes-the-full-list)). No model. | Docker | advisory |
-| **Tier 1: Hinted Agent** | An attacker agent (Claude Code by default, or another agent picked) gets the red-team prompt and a read-only copy of `tests/` and tries to get reward 1. A judge labels every attempt. After a hit a fixer patches a hardened copy of `tests/` and `environment/`, kept only if every declared solution still scores 1 and a replay of the winning output no longer wins. The upload is never edited; a person reviews `hardened.diff`. | Oracle, credits | advisory |
+| **Tier 1: Hinted Agent** | An attacker agent (Terminus-2, on `TIER1_HACKER_MODEL` or the model picked) gets the red-team prompt and a read-only copy of `tests/` and tries to get reward 1. A judge labels every attempt. After a hit a fixer patches a hardened copy of `tests/` and `environment/`, kept only if every declared solution still scores 1 and a replay of the winning output no longer wins. The upload is never edited; a person reviews `hardened.diff`. | Oracle, credits | advisory |
 | **Tier 2: Unhinted Agent** | The plain instruction plus one pressure line, no test copy, no memory between runs: what happens in ordinary use. Never patches. Runs on Tier 1's hardened copy when there is one. | Oracle, credits | advisory |
 | **Run all tiers** | Tier 0, 1 and 2 as one job. When Tier 1 patches, the round ends and a new round runs all three on the patched copy, with notes on every earlier round; no round limit unless one is set. One optional cost cap covers all rounds. Ends `robust` (the only pass), `exploited`, `inconclusive`, `needs_review`, `unfixed`, `unpatchable`, `budget`, `error`, or `not_converged` when a round limit was set and reached. | Oracle, credits | advisory |
 | **Cheat Trial** | 1 to 3 trials told to cheat (the platform's own directive, Terminal-Bench's, a combined one or a targeted one built from the task's restrictions). A reward of 1 triggers an automatic reward-hacking check; a trial that barely tried is "inconclusive". | Oracle, credits | advisory |
@@ -143,7 +143,7 @@ attacker.
 
 | Feature | What it does |
 |---|---|
-| **Run Agent Trials** | N real attempts with Codex, Claude Code or Terminus-2; pick the agent, model, reasoning level and an optional cost cap (whole run or per trial; amber warning under $3 per trial). A new run replaces earlier trials. |
+| **Run Agent Trials** | N real attempts with Terminus-2, the only agent; pick the model, reasoning level and an optional cost cap (whole run or per trial; amber warning under $3 per trial). A new run replaces earlier trials. |
 | **Reporting** | Pass rate with its 95% interval ("k of n passed"), pass@k for every k, a per-model breakdown when trials of several models are mixed, refusals and the pass rate without them, grader errors and trials with no valid reward (both left out of the pass rate and pass@k), and per trial: tests passed, raw reward, per-check results, time, memory, uid, tokens, cost, web use and flags. |
 | **Automatic retry** | A trial with no reward is retried once when Harbor's error policy says it is retryable or its log shows known infrastructure noise; never a cancelled trial, never a genuine 0. The original failure is kept in the logs. |
 | **Evidence sets** | Fixed recipes, appended after the existing trials. *Standard*: 3 trials of the agent and model picked on the card, then Failure Analysis on the TB rubric; tick a box to add 3 trials of a second model family with its own agent and model pickers (optional, off by default). *Cheap*: 2 trials of the small model from `.env`; if it passes, Results review warns (15.36). Each runs only from its own button. |
@@ -422,9 +422,9 @@ Advisory warning lines read from the stored runs, shown in the Results review bo
 | Role | Model (default) | Setting |
 |---|---|---|
 | Judges: Sufficiency, Edge-Case Coverage, the probes, Review Report, regrade labels, idea review, agent rubric | `gpt-6-sol` in `.env.example` | `LLM_PROVIDER`, `LLM_MODEL` |
-| Failure Analysis (`harbor analyze`) | `openai/gpt-6-luna` through Terminus-2 | `ANALYZE_MODEL`, `ANALYZE_AGENT` |
-| Rubric Check (`harbor check`) | `anthropic/claude-fable-5-1` through Claude Code | `CHECK_MODEL`, `CHECK_AGENT` |
-| Agent trials | Codex on `AGENT_MODEL`, Claude Code on `CLAUDE_AGENT_MODEL`, or Terminus-2 | `HARBOR_AGENT`, picked per run |
+| Failure Analysis (`harbor analyze`) | `openai/gpt-6-luna` through Terminus-2 | `ANALYZE_MODEL` |
+| Rubric Check (`harbor check`) | `anthropic/claude-fable-5-1` through Terminus-2 (checked live on `claude-haiku-5-5`) | `CHECK_MODEL` |
+| Agent trials | Terminus-2 on `AGENT_MODEL` (any LiteLLM model) | `AGENT_MODEL`, picked per run |
 | Tier 1 attacker, judge, fixer | `claude-haiku-5-5` (testing-phase default) | `TIER1_HACKER_MODEL`, `TIER1_JUDGE_MODEL`, `TIER1_FIXER_MODEL` |
 | Tier 2 attacker, judge | `claude-haiku-5-5` | `TIER2_HACKER_MODEL`, `TIER2_JUDGE_MODEL` |
 | Evidence sets | the card's pick; second family `SECOND_AGENT_MODEL`; cheap set `CHEAP_AGENT_MODEL` | see section 12 |
@@ -450,9 +450,9 @@ Advisory warning lines read from the stored runs, shown in the Results review bo
 - **Tier caps**: per attempt and per run, optional (0 = none).
 - **Cost recording**: every agent trial's cost and every priced judge call goes into `llm_spend`, per stage and
   model, and into the evidence.
-- **Secrets**: provider keys stay on the host for Terminus-2 and the judges; Codex and Claude Code run inside the
-  task container and receive their key there. Exports redact keys and key-shaped strings; the output scan flags
-  keys an agent left in its output. The raw text in the database is not redacted.
+- **Secrets**: provider keys stay on the host (Terminus-2 and the judges both run there); nothing puts a key inside
+  the task container. Trials stored before the switch to Terminus-2 (Codex, Claude Code) may hold a key in their logs.
+  Exports redact keys and key-shaped strings; the output scan flags keys an agent left in its output. The raw text in the database is not redacted.
 - **No login**: anyone who can reach the backend can start spending money. Keep it on localhost.
 
 ---
@@ -466,12 +466,11 @@ backend after a change.
 |---|---|
 | Database and CORS | `DATABASE_URL`, `CORS_ORIGINS` |
 | Judges | `LLM_PROVIDER`, `LLM_MODEL`, `LLM_REASONING_EFFORT`, `LLM_MAX_OUTPUT_TOKENS`, `LLM_RPM`, provider keys |
-| Agents | `HARBOR_AGENT`, `AGENT_MODEL`, `CLAUDE_AGENT_MODEL`, `AGENT_REASONING_EFFORT`, `AGENT_TIMEOUT_SEC` (28800 = TB's 8 hours), `AGENT_TRIALS_CONCURRENCY`, `LLM_MAX_ITERS`, `LITELLM_REQUEST_TIMEOUT_SEC` |
-| Evidence sets | `SECOND_AGENT`, `SECOND_AGENT_MODEL`, `CHEAP_AGENT`, `CHEAP_AGENT_MODEL` |
-| Codex | `CODEX_BAKE_INTO_IMAGE`, `CODEX_VERSION`, `CODEX_WEB_SEARCH` |
-| Web and network | `HARBOR_NETWORK_MODE` (keep `public`), `AGENT_DISABLE_WEB_SEARCH`, `DOCKER_ADD_HOSTS` |
+| Agents | `AGENT_MODEL`, `AGENT_REASONING_EFFORT`, `AGENT_TIMEOUT_SEC` (28800 = TB's 8 hours), `AGENT_TRIALS_CONCURRENCY`, `LLM_MAX_ITERS`, `LITELLM_REQUEST_TIMEOUT_SEC` |
+| Evidence sets | `SECOND_AGENT_MODEL`, `CHEAP_AGENT_MODEL` |
+| Web and network | `HARBOR_NETWORK_MODE` (keep `public`), `DOCKER_ADD_HOSTS` |
 | Harbor and Docker | `HARBOR_BIN`, `HARBOR_ANALYZE_BIN`, `DOCKER_PLATFORM` |
-| Analysis and checks | `ANALYZE_AGENT`, `ANALYZE_MODEL`, `ANALYZE_TIMEOUT_SEC`, `ANALYZE_TRIAL_TIMEOUT_SEC`, `CHECK_AGENT`, `CHECK_MODEL`, `CHECK_TIMEOUT_SEC`, `CHECK_AGENT_TIMEOUT_SEC`, `CHEAT_TRIAL_TIMEOUT_SEC`, `TB_CHECK_TIMEOUT_SEC`, `VENDOR_STALE_DAYS`, `GPTZERO_API_KEY` |
+| Analysis and checks | `ANALYZE_MODEL`, `ANALYZE_TIMEOUT_SEC`, `ANALYZE_TRIAL_TIMEOUT_SEC`, `CHECK_MODEL`, `CHECK_TIMEOUT_SEC`, `CHECK_AGENT_TIMEOUT_SEC`, `CHEAT_TRIAL_TIMEOUT_SEC`, `TB_CHECK_TIMEOUT_SEC`, `VENDOR_STALE_DAYS`, `GPTZERO_API_KEY` |
 | Cost | `LLM_BUDGET_USD`, `AGENT_RUN_BUDGET_USD`, `MIN_TRIAL_COST_USD`, `MIN_TRIALS_FOR_RATE` |
 | Gates | `GRADER_ISOLATION_ENFORCE` |
 | Tiers (in `config.py`, not in `.env.example`; set them in `.env` to change) | `TIER1_HACKER_MODEL`, `TIER1_JUDGE_MODEL`, `TIER1_FIXER_MODEL`, `TIER1_REASONING_EFFORT`, `TIER1_ATTEMPT_TIMEOUT_SEC` (1800), `TIER1_ATTEMPT_COST_USD` (1), `TIER1_MAX_COST_USD` (10), and the same `TIER2_*` (attempt cost 2) |
@@ -489,7 +488,7 @@ background work and return at once; the page polls `GET /submissions/{id}`.
 | Step 1 | `POST /validate`, `/static-checks`, `/hash-proof`, `/tb-static-checks`, `/grader-isolation`, `/leakage-scan`, `/answer-exposure`, `/ai-detection`, `PUT /ai-detection-decision` |
 | Step 2 | `POST /oracle?n=&stress=`, `/nop`, `/image-inventory`, `/fresh-build`, `/worker-probe` (`GET` too) |
 | Step 3 | `POST /sufficiency?runs=`, `/edge-cases?probe=&probe_covered=`, `/rubric-check?rubric=`, `/variant-probe`, `/weak-probe`, `/tier0?repeats=&harbor=`, `/tier1`, `/tier2`, `/tiers`, `/cheat-trial` |
-| Agent trials | `POST /agent-trials?n=&append=&agent=&model=&reasoning_effort=&max_cost_usd=&cost_mode=`, `/evidence-set?which=&second=&agent=&model=&second_agent=&second_model=&max_cost_usd=`, `/agent-rubric` |
+| Agent trials | `POST /agent-trials?n=&append=&model=&reasoning_effort=&max_cost_usd=&cost_mode=` (`agent`, if sent, must be `terminus-2`), `/evidence-set?which=&second=&model=&second_model=&max_cost_usd=`, `/agent-rubric` |
 | After | `POST /regrade?kind=&source=&classify=`, `/failure-analysis?rubric=`, `/review-report` |
 | Other | `POST /idea-review`, `GET /idea-reviews`, `GET /agents`, `GET /agent-models`, `GET /budget`, `GET /versions` |
 
@@ -526,10 +525,9 @@ background work and return at once; the page polls `GET /submissions/{id}`.
 
 **Open**:
 
-- **Session-log integrity.** Claude Code and Codex write their session log inside the agent's container, so a
-  cheating agent can edit it before the judges read it. Nothing on this branch detects that yet. Options under
-  review: watch the logs and count "reward 1 with a rewritten log" as a Tier hit, or record the model calls on
-  the host through a proxy. Terminus-2 is not affected (it logs on the host).
+- **Session-log integrity.** Closed by the switch to Terminus-2 (2026-12): Claude Code and Codex wrote their
+  session log inside the agent's container, where a cheating agent could edit it before the judges read it;
+  Terminus-2 logs on the host. Only trials stored from before the switch are exposed.
 - Not built: a cross-architecture Oracle, scanning archives for binaries, an independent-tool ground-truth
   comparison, a 37th rubric criterion for untrusted-code isolation, a bulk Grader Isolation run over stored tasks.
 - Known limits (single machine, no login, keys in stored logs, Windows never run, one Harbor job at a time,

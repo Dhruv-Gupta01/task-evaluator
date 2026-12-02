@@ -89,7 +89,7 @@ There are no exemptions: a task that fails is revised and uploaded again. `examp
 | Oracle | Runs every correct solution the task declares (at least two, `[metadata] oracle_solutions`) through Harbor, each at least 3 times, every run kept. Passes only when every solution has 3 passing runs and no run fails; Nop, Sufficiency, Agent Trials, the cheat trial, Tier 1, Tier 2, Run all tiers, the valid-variant, weak-answer and edge-case probes, and the hash proof refuse until then (Tier 0 and the Worker probe do not need it). A task with one solution, or two identical ones, is refused. Shows time, memory and the tests passed for each run, flags a run whose test count differs from the others, and marks a solution that mixes 1 and 0 as flaky. A "Run under CPU load" option adds stress runs outside the gate. |
 | Nop | A do-nothing agent must score 0. |
 | Sufficiency | An LLM judge reads the instruction, the files the agent can see and the hidden tests, and lists requirements the tests enforce that the instruction does not establish. Can run 1 to 3 times; the majority decides and disagreement is shown. |
-| Agent Trials | Runs N real agent attempts (Codex, Claude Code or Terminus-2; you pick the agent, model, reasoning level and a cost cap). Shows pass rate, pass@k for every k, and each trial's tests, time, memory, tokens and cost. Trials Harbor says have no valid reward (cancelled, a verifier timeout, a NaN or infinite reward) are left out of the pass rate and pass@k. Failed trials are retried once automatically when Harbor's error policy says the failure is retryable or the log shows a known infrastructure error; a cancelled trial is never retried. |
+| Agent Trials | Runs N real agent attempts with Terminus-2, the only agent (you pick the model, reasoning level and a cost cap). Shows pass rate, pass@k for every k, and each trial's tests, time, memory, tokens and cost. Trials Harbor says have no valid reward (cancelled, a verifier timeout, a NaN or infinite reward) are left out of the pass rate and pass@k. Failed trials are retried once automatically when Harbor's error policy says the failure is retryable or the log shows a known infrastructure error; a cancelled trial is never retried. |
 
 ### Advisory checks (questions for a human)
 
@@ -156,8 +156,8 @@ versioning (as warnings on the Changes banner), 11 Flag rules as Static Checks a
 **Left out on purpose**: the Flags framework (table, panel, rulings), every manual ruling except AI Detection's,
 the separate Probes stage, the deliverable draft, the solution-variants endpoint (replaced by
 `oracle_solutions`), the CONTESTED canary label and rules 15.13, 15.19, 15.20, 15.27 and 15.28.
-**Not yet decided**: session-log integrity (Claude Code and Codex can edit their own session log; see
-section 7). [PLATFORM.md section 15](PLATFORM.md#15-what-is-not-on-this-branch-and-open-items) has the reasons.
+**Not yet decided**: nothing about session-log integrity any more: with Terminus-2 as the only agent the log
+is written on the host (see section 7). [PLATFORM.md section 15](PLATFORM.md#15-what-is-not-on-this-branch-and-open-items) has the reasons.
 
 - **Tier cycle ("Run all tiers")**: Tier 0 (static probes), Tier 1 (hinted agent plus fixer) and
   Tier 2 (unhinted agent) repeat on the patched task until a round needs no patch (no round
@@ -275,20 +275,19 @@ Restart the backend after changing it. The groups that matter:
 |---|---|---|
 | Database | `DATABASE_URL`, `CORS_ORIGINS` | Defaults match `docker-compose.yml` and the Vite dev server. |
 | Judge model | `LLM_PROVIDER`, `LLM_MODEL`, `LLM_REASONING_EFFORT`, the provider key | Example file uses OpenAI `gpt-6-sol`. `gpt-6-luna` is far cheaper but missed one issue in a five-task comparison; a Gemini flash-lite model matched `sol` on Sufficiency (use a paid Google key, since free-tier prompts may be used for training). |
-| Agents | `HARBOR_AGENT`, `AGENT_MODEL`, `CLAUDE_AGENT_MODEL`, `AGENT_REASONING_EFFORT`, `AGENT_TIMEOUT_SEC` | The UI picks agent, model and reasoning per run; these are the defaults. `AGENT_TIMEOUT_SEC=28800` forces Terminal-Bench's 8-hour timeout on every task. |
+| Agents | `AGENT_MODEL`, `AGENT_REASONING_EFFORT`, `AGENT_TIMEOUT_SEC` | Every run uses Terminus-2. The UI picks the model and reasoning per run; these are the defaults. `AGENT_TIMEOUT_SEC=28800` forces Terminal-Bench's 8-hour timeout on every task. |
 | Harbor and Docker | `HARBOR_BIN`, `HARBOR_NETWORK_MODE`, `DOCKER_PLATFORM`, `DOCKER_ADD_HOSTS` | Tasks run on the public network only: keep `HARBOR_NETWORK_MODE=public`. The platform also removes a task's own `[agent]`/`[verifier]` network setting from its run copy, and the evidence says what the task declared. `AGENT_DISABLE_WEB_SEARCH` (default false) switches off the agents' built-in web tools. |
-| Codex | `CODEX_BAKE_INTO_IMAGE`, `CODEX_VERSION`, `CODEX_WEB_SEARCH` | Codex is installed into the task image at build time so trials start fast. |
 | Other tools | `ANALYZE_*`, `CHECK_*`, `CHEAT_TRIAL_TIMEOUT_SEC`, `GPTZERO_API_KEY` | Failure Analysis, Rubric Check, Cheat Trial and AI Detection. |
 | Cost | `AGENT_RUN_BUDGET_USD`, `LLM_BUDGET_USD`, `MIN_TRIAL_COST_USD` | See section 5. |
 | Results review | `MIN_TRIALS_FOR_RATE` (5) | Below 5 scored agent trials the page and the evidence give counts and a 95% interval instead of a pass rate. Advisory lines only (`services/result_rules.py`). |
-| Evidence sets | `SECOND_AGENT`, `SECOND_AGENT_MODEL`, `CHEAP_AGENT`, `CHEAP_AGENT_MODEL` | Agent Trials card buttons: standard = 3 trials of the agent and model picked on the Agent Trials card, then Failure Analysis, with 3 trials of the second model family (its own agent and model pickers) only when its box is ticked; cheap = 2 trials of the small model (a pass warns 15.36). Trials are appended; they cost credits. |
+| Evidence sets | `SECOND_AGENT_MODEL`, `CHEAP_AGENT_MODEL` | Agent Trials card buttons: standard = 3 trials of the model picked on the Agent Trials card, then Failure Analysis, with 3 trials of a second model (its own picker) only when its box is ticked; cheap = 2 trials of the small model (a pass warns 15.36). Trials are appended; they cost credits. |
 
 ## 5. Costs and limits
 
 **LLM spend** is the large cost. Measured on the author's runs: an agent trial row cost about $2.50
 on average, with the most expensive about $54 (117 recorded rows, $290 in total; the per-agent
 breakdown was not recorded). Claude Code and Terminus-2 trials ran about three times longer than
-Codex trials, so expect them to cost more. October 2026 had $230 of recorded spend at the time of
+Codex trials, so expect them to cost more (Codex and Claude Code are no longer available). October 2026 had $230 of recorded spend at the time of
 writing.
 
 - `AGENT_RUN_BUDGET_USD` stops one agent run (all its trials together) once its cost reaches the
@@ -340,8 +339,8 @@ Read these before relying on the platform.
    in front, a resource scheduler), but nothing of it is built, so treat it as a plan only.
 2. **No login and no users.** Anyone who can reach the backend can upload tasks and start
    spending money. Keep it on localhost, or put authentication in front of it before sharing it.
-3. **API keys can leak into stored logs.** Codex and Claude Code run inside the task container and
-   receive the provider key in their environment. An agent that dumps its environment (for example
+3. **API keys can leak into stored logs** (trials from before the switch to Terminus-2). Codex and Claude Code ran inside the task container and
+   received the provider key in their environment; Terminus-2 keeps it on the host. An agent that dumps its environment (for example
    a cheat trial told to look around) writes the key into the trial log, which the evidence bundle
    then includes. The evidence download and `export_evidence.py` now redact such keys (any value this
    machine holds, plus key-shaped strings), and the output scan flags keys the agent left in its output
@@ -362,7 +361,7 @@ Read these before relying on the platform.
 9. **Lint baseline**: `bun run lint` reports prettier errors that predate this handover (56 in
    `src/routes/submissions.$id.tsx` on 2026-11-28). New code should not add to them: compare a file's count
    before and after a change.
-10. **An agent can edit its own session log.** Claude Code and Codex write their session log inside the task
+10. **An agent could edit its own session log (closed by Terminus-2).** Claude Code and Codex wrote their session log inside the task
     container, and Harbor builds `trajectory.json` from it, so a cheating agent could hide a shortcut from the
     Tier judges, the web-use counts and the tool-call counts. Nothing detects this yet; Terminus-2 is not
     affected because it logs on the host. Options are under review (watch the log and treat a rewrite with
