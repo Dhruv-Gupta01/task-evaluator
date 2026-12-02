@@ -46,6 +46,8 @@ class VerifierReport(BaseModel):
     # Known ways of faking a pass found in what the agent ran (services/cheat_patterns.py): {suspicious, count,
     # findings: [{id, label, why, calls, evidence}]}; None when no trajectory could be read.
     cheat_patterns: dict | None = None
+    # H5: hack fingerprints in the code the agent handed in (services/agent_code.py): {signature: ["file:line"]}.
+    code_signatures: dict | None = None
     # Does the agent's log match Harbor's own record of the run? (services/log_check.py): {consistent, agent, sha256,
     # mismatches, note}; consistent None = not comparable (another agent, or no totals).
     log_check: dict | None = None
@@ -126,6 +128,8 @@ class AgentTrialsResult(BaseModel):
     # Harbor itself), every k is always present here once all trials are
     # terminal; null while any trial is still running/pending.
     pass_at_k: dict[str, float] | None = None
+    # pass^k (gap 14): the chance that ALL of k trials pass, C(c,k)/C(n,k), from the same trials as pass_at_k.
+    pass_hat_k: dict[str, float] | None = None
     test_summary: TestSummary | None = None
     # 5.0 J: trials the agent refused (they score 0 like a failure) and the pass
     # rate with those trials left out. pass_rate and pass_at_k are unchanged.
@@ -147,6 +151,8 @@ class AgentTrialsResult(BaseModel):
     # Trials that scored 1 although the agent's commands match known ways of faking a pass (cheat_patterns.py):
     # the trial numbers (1-based). They stay in pass_rate and pass_at_k, which are unchanged; a reader checks them.
     suspect_passes: list[int] = []
+    # H5: trials (1-based) whose handed-in code contains known hack fingerprints (agent_code.py). Advisory.
+    code_signature_trials: list[int] = []
     # Trials (1-based) whose log does not match Harbor's own record of the run (services/log_check.py).
     unconfirmed_logs: list[int] = []
 
@@ -414,6 +420,14 @@ class ImageInventoryResult(BaseModel):
     logs: str | None = None
 
 
+class VerifierSoakResult(BaseModel):
+    """Verifier soak (gap analysis 7): one stored correct Oracle answer graded N times in fresh grader containers.
+    Advisory; "failed" = some grade was not 1. `logs` is JSON: {task, bundle, planned, skipped, summary: {planned,
+    done, counts, not_one, failure_rate, differing, verdict}, message, grades}."""
+    status: StageStatus
+    logs: str | None = None
+
+
 class FreshBuildResult(BaseModel):
     """Still builds and solves today (4.1 H.1): a no-cache build plus one
     Oracle run with every RUN step rebuilt. Advisory. `logs` is JSON:
@@ -548,6 +562,7 @@ class SubmissionSchema(BaseModel):
     regrade: RegradeResult
     image_inventory: ImageInventoryResult
     fresh_build: FreshBuildResult
+    verifier_soak: VerifierSoakResult | None = None
     checksum: ChecksumInfo
     # Results review (services/result_rules.py): advisory lines, each starting with its rule id (15.6, 15.11,
     # 15.12, 15.31). Never a gate, no ruling.

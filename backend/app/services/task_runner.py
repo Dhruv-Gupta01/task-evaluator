@@ -38,6 +38,7 @@ from app.services import (
     variant_probe,
     vendor_info,
     verifier_report,
+    verifier_soak,
     web_use,
 )
 from app.services.judge_guard import EVIDENCE_GUARD
@@ -1223,6 +1224,74 @@ async def run_edge_case_check(submission_id: str, probe: bool = False, probe_cov
 
 async def run_nop(submission_id: str) -> None:
     await _run_harbor_gate(submission_id, kind="nop")
+
+
+async def run_verifier_soak(submission_id: str, n: int = verifier_soak.DEFAULT_RUNS) -> None:
+    """Gap analysis 7 (services/verifier_soak.py): grade one stored correct Oracle answer n times in fresh grader
+    containers (Tier 0's replica, no agent, no model). Advisory; "failed" = some grade was not 1 (or the replica
+    never reproduced the 1). One grade at a time, progress after each, so a cancel stops between grades.
+    `logs` is JSON: {task, bundle, platform, skipped, summary, message, grades: [{i, reward, notes}]}."""
+    from app.services.tier0 import replay as tier0_replay
+
+    db = SessionLocal()
+    spec = None
+    try:
+        submission = db.get(Submission, submission_id)
+        if submission is None or submission.extracted_path is None:
+            return
+        run = _get_or_create_run(db, submission_id, "verifier_soak", 0)
+        run.status, run.reward, run.started_at = "running", None, datetime.now(UTC)
+        base = {"platform": settings.docker_platform, "planned": n, "skipped": None}
+        run.logs = json.dumps(base)
+        db.commit()
+
+        def finish(status: str, reward, doc: dict) -> None:
+            run.status, run.reward = status, reward
+            run.logs = json.dumps(doc)
+            run.finished_at = datetime.now(UTC)
+            db.commit()
+
+        try:
+            spec = tier0_taskspec.load(submission.extracted_path)
+        except (ValueError, FileNotFoundError) as exc:
+            finish("passed", None, {**base, "skipped": f"the grader replica cannot model this task: {exc}"})
+            return
+        sub_dir = settings.storage_dir / "submissions" / submission_id
+        candidates = [b for b, _ in tier0_replay.collect(sub_dir, spec, kinds=("oracle",), limit=20)]
+        bundle, why_not = verifier_soak.pick_bundle(candidates, tier0_replay.recorded_reward)
+        if bundle is None:
+            finish("passed", None, {**base, "task": spec.slug, "skipped": why_not})
+            return
+
+        tier0_docker.SUBMISSION_LABEL.set(submission_id)
+        doc = {**base, "task": spec.slug, "bundle": bundle.key, "grades": []}
+        grades: list[dict] = []
+        for i in range(n):
+            try:
+                one = await asyncio.to_thread(tier0_docker.run_replay, spec, bundle, settings.docker_platform)
+                grades.append({"i": i + 1, "reward": one.reward,
+                               "notes": [x for x in one.notes if "replayed bundle" not in x][:3]})
+            except Exception as exc:  # noqa: BLE001 - one broken grade is a result, not a crash
+                grades.append({"i": i + 1, "reward": None, "notes": [f"{type(exc).__name__}: {exc}"[:300]]})
+            doc["summary"] = verifier_soak.summarize(grades, n)
+            doc["grades"] = [g for g in grades if g["reward"] != 1.0][:20]  # the 1s are only counted
+            run.logs = json.dumps(doc)
+            db.commit()
+        summary = verifier_soak.summarize(grades, n)
+        doc["summary"], doc["message"] = summary, verifier_soak.message(summary)
+        doc["images_removed"] = await asyncio.to_thread(tier0_docker.cleanup_images, spec)
+        ok = summary["verdict"] == "deterministic"
+        finish("passed" if ok else "failed", 1 if ok else 0, doc)
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        run = _get_or_create_run(db, submission_id, "verifier_soak", 0)
+        run.status, run.reward = "failed", None
+        run.logs = json.dumps({"error": traceback.format_exc()})
+        run.finished_at = datetime.now(UTC)
+        db.commit()
+    finally:
+        db.close()
 
 
 async def run_fresh_build(submission_id: str) -> None:

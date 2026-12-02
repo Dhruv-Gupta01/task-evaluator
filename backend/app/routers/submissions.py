@@ -13,7 +13,7 @@ from app.config import get_settings
 from app.db import get_db
 from app.models import LlmSpend, Run, Submission
 from app.schemas import SubmissionListItem, SubmissionSchema, UploadResponse
-from app.services import ai_audit, budget, cost_tables, evidence_package, generators, redaction, grader_isolation, solution_variants, submission_diff, submission_service, task_runner, versioning, versions
+from app.services import ai_audit, budget, cost_tables, evidence_package, generators, redaction, grader_isolation, solution_variants, submission_diff, submission_service, task_runner, verifier_soak, versioning, versions
 from app.workers import task_queue
 
 router = APIRouter()
@@ -916,6 +916,23 @@ async def trigger_fresh_build(submission_id: str, db: Session = Depends(get_db))
     return {"status": "started"}
 
 
+@router.post("/submissions/{submission_id}/verifier-soak", status_code=202)
+async def trigger_verifier_soak(submission_id: str, n: int = 100, db: Session = Depends(get_db)) -> dict[str, str]:
+    """Advisory, Docker only (gap analysis 7): grade one stored correct Oracle answer `n` times (10 to 500, default
+    100) in fresh grader containers and report any grade that is not 1. Needs an Oracle trial that scored 1.
+    Roughly 30 to 60 minutes; replaces an earlier soak."""
+    if not verifier_soak.MIN_RUNS <= n <= verifier_soak.MAX_RUNS:
+        raise HTTPException(
+            status_code=400, detail=f"n must be between {verifier_soak.MIN_RUNS} and {verifier_soak.MAX_RUNS}"
+        )
+    _require_built_submission(submission_id, db)
+    if not db.query(Run).filter_by(submission_id=submission_id, kind="oracle", reward=1).first():
+        raise HTTPException(status_code=400, detail="run the Oracle first: the soak grades an answer that scored 1")
+    _queue_row(db, submission_id, "verifier_soak")
+    await task_queue.submit(f"{submission_id}:verifier_soak", task_runner.run_verifier_soak(submission_id, n))
+    return {"status": "started"}
+
+
 @router.get("/submissions/{submission_id}/changes")
 def get_changes(submission_id: str, against: str | None = None, db: Session = Depends(get_db)) -> dict:
     """What changed since an earlier upload of the same task: files added,
@@ -1246,6 +1263,12 @@ def get_evidence_bundle(submission_id: str, db: Session = Depends(get_db)) -> Re
             "status": schema.fresh_build.status,
             "not_run": schema.fresh_build.status == "not-run",
             "report": _json_or_raw(schema.fresh_build.logs),
+        },
+        # One correct Oracle answer graded many times (gap 7): any grade other than 1 means a flaky grader.
+        "verifier_soak": {
+            "status": schema.verifier_soak.status if schema.verifier_soak else "not-run",
+            "not_run": not schema.verifier_soak or schema.verifier_soak.status == "not-run",
+            "report": _json_or_raw(schema.verifier_soak.logs) if schema.verifier_soak else None,
         },
         # Saved trials scored again with the current grader (no agent run): old and new reward per trial.
         "regrade": {

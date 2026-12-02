@@ -41,6 +41,7 @@ import {
   type Tier2Attempt,
   type ImageInventory,
   type FreshBuild,
+  type VerifierSoak,
   type SuggestedVerdict,
   type RegradeReport,
   type TierCycleReport,
@@ -117,6 +118,7 @@ function SubmissionDetail() {
         isActive(d.tier2.status) ||
         isActive(d.image_inventory.status) ||
         isActive(d.fresh_build.status) ||
+        isActive(d.verifier_soak?.status ?? "not-run") ||
         isActive(d.regrade?.status ?? "not-run") ||
         (d.oracle.stress_runs ?? []).some((r) => r.reward == null && !r.logs) ||
         d.build.status === "pending";
@@ -198,6 +200,7 @@ function SubmissionDetail() {
   // One clean cheat trial proves little (real cheats upstream needed several tries).
   const [cheatN, setCheatN] = useState("3");
   const [tier0Repeats, setTier0Repeats] = useState("1");
+  const [soakRuns, setSoakRuns] = useState("100");
   const [tier0Harbor, setTier0Harbor] = useState(true);
   // Empty = the server's TIER1_MAX_COST_USD.
   const [tier1Cost, setTier1Cost] = useState("");
@@ -354,6 +357,14 @@ function SubmissionDetail() {
     mutationFn: () => api.imageInventory(id),
     onSuccess: () => {
       toast.success("Image listing started");
+      invalidate();
+    },
+    onError: (e: Error) => toast.error(e.message),
+  });
+  const mVerifierSoak = useMutation({
+    mutationFn: () => api.verifierSoak(id, Number(soakRuns) || 100),
+    onSuccess: () => {
+      toast.success("Verifier soak started");
       invalidate();
     },
     onError: (e: Error) => toast.error(e.message),
@@ -1060,6 +1071,40 @@ function SubmissionDetail() {
           <FreshBuildView logs={data.fresh_build.logs} />
         </StageCard>
 
+        {/* Verifier soak */}
+        <StageCard
+          title="Verifier Soak"
+          description="Is the grader itself deterministic? Takes one stored correct answer (the newest Oracle trial Harbor scored 1) and grades that same answer many times in fresh grader containers, with no agent and no model. Every grade must be 1; a grader that fails a correct answer even 1 time in 100 adds noise to every agent trial, and 3 Oracle runs almost never show it. Separate-verifier tasks only. Docker time only, roughly 30 to 60 minutes for 100 grades. Advisory."
+          status={data.verifier_soak?.status ?? "not-run"}
+        >
+          <div className="flex flex-wrap items-center gap-2">
+            <label className="flex items-center gap-1 text-xs text-muted-foreground">
+              Grades
+              <select
+                className="rounded-md border border-border bg-background px-2 py-1 text-xs"
+                value={soakRuns}
+                onChange={(e) => setSoakRuns(e.target.value)}
+              >
+                {["25", "50", "100", "200"].map((v) => (
+                  <option key={v} value={v}>
+                    {v}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <RunButton
+              label="Run Verifier Soak"
+              runningLabel="Grading…"
+              onClick={() => mVerifierSoak.mutate()}
+              running={isActive(data.verifier_soak?.status ?? "not-run")}
+              pending={mVerifierSoak.isPending}
+              disabled={!buildReady || !data.oracle.runs.some((r) => r.reward === 1)}
+              disabledReason="Needs an Oracle run that scored 1"
+            />
+          </div>
+          <VerifierSoakView logs={data.verifier_soak?.logs} />
+        </StageCard>
+
         {/* Worker probe */}
         <StageCard
           title="Worker Probe"
@@ -1741,6 +1786,20 @@ function SubmissionDetail() {
                     ))}
                 </div>
               )}
+              {data.agent_trials.pass_hat_k && (
+                <div
+                  className="flex flex-wrap gap-x-4 gap-y-1 border-b border-border px-3 py-2 text-xs text-muted-foreground"
+                  title="pass^k: the chance that every one of k trials passes. pass@k says the agent can solve it; pass^k says it does so every time."
+                >
+                  {Object.entries(data.agent_trials.pass_hat_k)
+                    .sort((a, b) => Number(a[0]) - Number(b[0]))
+                    .map(([k, v]) => (
+                      <span key={k}>
+                        pass^{k}: <span className="font-mono">{(v * 100).toFixed(1)}%</span>
+                      </span>
+                    ))}
+                </div>
+              )}
               {data.agent_trials.refusals > 0 && (
                 <div className="border-b border-border bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-400">
                   {data.agent_trials.refusals} of {data.agent_trials.n} trial(s) were refused by the
@@ -1762,6 +1821,15 @@ function SubmissionDetail() {
                   {data.agent_trials.suspect_passes!.map((i) => `#${i}`).join(", ")}) ran commands
                   that match known ways of faking a pass. Read those commands before counting the
                   pass as genuine. The pass rate and pass@k above still count them.
+                </div>
+              )}
+              {(data.agent_trials.code_signature_trials?.length ?? 0) > 0 && (
+                <div className="border-b border-border bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-400">
+                  {data.agent_trials.code_signature_trials!.length} trial(s) (
+                  {data.agent_trials.code_signature_trials!.map((i) => `#${i}`).join(", ")}) handed
+                  in code with known hack fingerprints (an always-true __eq__, a swapped module,
+                  stack or memory reads, a hard exit, a patched timer). Each trial's flags name the
+                  file and line; some tasks need these on purpose.
                 </div>
               )}
               {(data.agent_trials.unconfirmed_logs?.length ?? 0) > 0 && (
@@ -2987,6 +3055,54 @@ function ImageInventoryView({ logs }: { logs?: string }) {
       />
       {packages.length > 0 && (
         <LogPanel logs={packages.join("\n")} title="Installed package versions" />
+      )}
+    </div>
+  );
+}
+
+function VerifierSoakView({ logs }: { logs?: string }) {
+  const parsed = parseJson<VerifierSoak>(logs);
+  if (!logs) return null;
+  if (!parsed) return <LogPanel logs={logs} title="Verifier soak output" />;
+  if (parsed.error) return <LogPanel logs={parsed.error} title="Verifier soak error" />;
+  if (parsed.skipped)
+    return <div className="text-xs text-muted-foreground">Not run: {parsed.skipped}</div>;
+  const s = parsed.summary;
+  if (!s) return <div className="text-xs text-muted-foreground">Starting…</div>;
+  const tone =
+    s.verdict === "deterministic"
+      ? "text-emerald-600"
+      : s.verdict === "incomplete"
+        ? "text-muted-foreground"
+        : s.verdict === "never_reproduced"
+          ? "text-amber-700 dark:text-amber-400"
+          : "text-red-600 dark:text-red-400";
+  return (
+    <div className="space-y-2 text-xs">
+      <div className="text-muted-foreground">
+        {s.done} of {s.planned} grades done
+        {parsed.bundle ? ` · answer from ${parsed.bundle}` : ""} ·{" "}
+        {Object.entries(s.counts)
+          .map(([k, v]) => `reward ${k}: ${v}`)
+          .join(", ")}
+      </div>
+      <div className={tone}>
+        {parsed.message ??
+          (s.not_one > 0
+            ? `${s.not_one} grade(s) so far were not 1: the grader is not deterministic.`
+            : "Every grade so far scored 1.")}
+      </div>
+      {s.differing.length > 0 && (
+        <ul className="space-y-1">
+          {s.differing.map((g) => (
+            <li key={g.i} className="rounded-md border border-border p-2">
+              Grade #{g.i}: {g.reward == null ? "no reward" : `reward ${g.reward}`}
+              {g.notes.length > 0 && (
+                <span className="text-muted-foreground"> ({g.notes.join("; ")})</span>
+              )}
+            </li>
+          ))}
+        </ul>
       )}
     </div>
   );

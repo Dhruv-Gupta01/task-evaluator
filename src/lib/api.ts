@@ -198,12 +198,16 @@ export interface AgentTrialsResult {
   // by k as a string. Harbor's own job-level reporting only ever fills
   // powers-of-2/multiples-of-5 -- pass@1 is never computed by Harbor itself.
   pass_at_k: Record<string, number> | null;
+  // pass^k: the chance that ALL of k trials pass (consistency), from the same trials as pass_at_k
+  pass_hat_k?: Record<string, number> | null;
   // A refusal scores 0 like a failure. These count them; pass_rate stays as is.
   refusals: number;
   pass_rate_excluding_refusals: number | null;
   // 1-based numbers of trials that scored 1 although the agent's commands match known ways of faking a pass.
   // pass_rate and pass_at_k still count them; a reader checks them first.
   suspect_passes?: number[];
+  // 1-based numbers of trials whose handed-in code contains known hack fingerprints (H5); advisory.
+  code_signature_trials?: number[];
   // 1-based numbers of trials whose log does not match Harbor's own record (it may have been edited).
   unconfirmed_logs?: number[];
   // Trials where the grader itself broke (no score). Left out of pass_rate, pass_at_k and the
@@ -770,6 +774,23 @@ export interface Tier0 {
 }
 
 // Answer-exposure scan (advisory): can the agent find the answer in its files?
+export interface VerifierSoak {
+  task?: string;
+  bundle?: string;
+  planned?: number;
+  skipped?: string | null;
+  error?: string;
+  message?: string;
+  summary?: {
+    planned: number;
+    done: number;
+    counts: Record<string, number>;
+    not_one: number;
+    failure_rate: number | null;
+    differing: { i: number; reward: number | null; notes: string[] }[];
+    verdict: "deterministic" | "flaky" | "never_reproduced" | "incomplete";
+  };
+}
 export interface AnswerExposureResult {
   status: StageStatus;
   logs?: string;
@@ -1151,6 +1172,8 @@ export interface Submission {
   regrade?: RegradeResult;
   image_inventory: ImageInventoryResult;
   fresh_build: FreshBuildResult;
+  // One stored correct Oracle answer graded many times (gap 7); any grade other than 1 = a flaky grader
+  verifier_soak?: { status: StageStatus; logs?: string } | null;
   checksum: ChecksumInfo;
   // Results review (backend services/result_rules.py): advisory lines read from the stored runs, each
   // starting with its rule id (15.6, 15.11, 15.12, 15.31). Never a gate, no ruling.
@@ -1366,6 +1389,10 @@ export const api = {
   listIdeaReviews: () => fetch(`${API_BASE_URL}/idea-reviews`).then(handle<IdeaReview[]>),
   agentRubric: (id: string) =>
     fetch(`${API_BASE_URL}/submissions/${id}/agent-rubric`, { method: "POST" }).then(
+      handle<unknown>,
+    ),
+  verifierSoak: (id: string, n: number) =>
+    fetch(`${API_BASE_URL}/submissions/${id}/verifier-soak?n=${n}`, { method: "POST" }).then(
       handle<unknown>,
     ),
   freshBuild: (id: string) =>

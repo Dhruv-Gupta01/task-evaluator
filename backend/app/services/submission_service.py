@@ -28,6 +28,7 @@ from app.schemas import (
     CheatTrialResult,
     CheatTrialRun,
     FreshBuildResult,
+    VerifierSoakResult,
     ImageInventoryResult,
     FailureAnalysisResult,
     RubricCheckResult,
@@ -353,6 +354,19 @@ def _pass_at_k_table(n: int, c: int) -> dict[str, float]:
     return {str(k): _pass_at_k(n, c, k) for k in range(1, n + 1)}
 
 
+def _pass_hat_k(n: int, c: int, k: int) -> float:
+    """pass^k (gap 14): the probability that ALL of k trials sampled without replacement from the n run are
+    passes, given c passed: C(c, k) / C(n, k). pass@k says the agent can solve it; pass^k says it does so every
+    time. With 50% passing, pass@3 is about 88% but pass^3 about 13%."""
+    if k > n:
+        raise ValueError(f"k={k} exceeds n={n}")
+    return math.comb(c, k) / math.comb(n, k)
+
+
+def _pass_hat_k_table(n: int, c: int) -> dict[str, float]:
+    return {str(k): _pass_hat_k(n, c, k) for k in range(1, n + 1)}
+
+
 def _scored_counts(agent_runs) -> tuple[int, int]:
     """(passed, scored) agent trials as the pass rate counts them: grader errors and trials with no valid
     reward are left out, a trial that is both only once."""
@@ -385,11 +399,13 @@ def _agent_trials_result(submission: Submission) -> AgentTrialsResult:
     passed, scored_n = _scored_counts(agent_runs)
     pass_rate = None
     pass_at_k = None
+    pass_hat_k = None
     pass_interval = None
     pass_rate_text = None
     if all_terminal and scored_n > 0:
         pass_rate = passed / scored_n
         pass_at_k = _pass_at_k_table(scored_n, passed)
+        pass_hat_k = _pass_hat_k_table(scored_n, passed)
         pass_interval = list(result_rules.wilson(passed, scored_n))
         pass_rate_text = result_rules.pass_rate_text(passed, scored_n)
 
@@ -413,12 +429,16 @@ def _agent_trials_result(submission: Submission) -> AgentTrialsResult:
     if all_terminal and scored_n - refused > 0:
         rate_without = sum(1 for r in agent_runs if r.reward == 1) / (scored_n - refused)
     return AgentTrialsResult(
-        status=status, n=n, trials=trials, pass_rate=pass_rate, pass_at_k=pass_at_k,
+        status=status, n=n, trials=trials, pass_rate=pass_rate, pass_at_k=pass_at_k, pass_hat_k=pass_hat_k,
         test_summary=test_summary, refusals=refused, pass_rate_excluding_refusals=rate_without,
         grader_errors=grader_errors, no_valid_reward=no_valid_reward, pass_interval=pass_interval,
         pass_rate_text=pass_rate_text,
         by_model=[ModelCount(**g) for g in result_rules.model_breakdown(agent_runs)],
         suspect_passes=suspect,
+        code_signature_trials=[
+            r.run_index + 1 for r in agent_runs
+            if r.status in _TERMINAL and (_verifier(r) or {}).get("code_signatures")
+        ],
         unconfirmed_logs=unconfirmed,
     )
 
@@ -607,6 +627,27 @@ def _image_inventory_result(run: Run | None) -> ImageInventoryResult:
     return ImageInventoryResult(status=run.status, logs=run.logs)  # type: ignore[arg-type]
 
 
+def _verifier_soak_result(run: Run | None) -> VerifierSoakResult:
+    if run is None:
+        return VerifierSoakResult(status="not-run", logs=None)
+    return VerifierSoakResult(status=run.status, logs=run.logs)  # type: ignore[arg-type]
+
+
+def _verifier_soak_line(soak: VerifierSoakResult | None) -> str:
+    if soak is None or soak.status == "not-run" or not soak.logs:
+        return "- Verifier soak: not run yet"
+    try:
+        doc = json.loads(soak.logs)
+    except ValueError:
+        return f"- Verifier soak: {_fmt_status(soak.status)}"
+    if doc.get("skipped"):
+        return f"- Verifier soak: not run ({doc['skipped']})"
+    if doc.get("message"):
+        return f"- Verifier soak: {_fmt_status(soak.status)} ({doc['message']})"
+    s = doc.get("summary") or {}
+    return f"- Verifier soak: {_fmt_status(soak.status)} ({s.get('done', 0)} of {s.get('planned', '?')} grades done)"
+
+
 def _fresh_build_result(run: Run | None) -> FreshBuildResult:
     if run is None:
         return FreshBuildResult(status="not-run", logs=None)
@@ -753,6 +794,7 @@ def to_schema(submission: Submission) -> SubmissionSchema:
         regrade=_regrade_result(_get_run(submission, "regrade")),
         image_inventory=_image_inventory_result(_get_run(submission, "image_inventory")),
         fresh_build=_fresh_build_result(_get_run(submission, "fresh_build")),
+        verifier_soak=_verifier_soak_result(_get_run(submission, "verifier_soak")),
         checksum=_checksum_info(submission),
         result_warnings=_result_warnings(submission, agent_trials),
         evidence_set=_evidence_set_result(_get_run(submission, "evidence_runs")),
@@ -830,6 +872,20 @@ def _suspect_pass_lines(trials) -> list[str]:
         f"- Passes to read before counting them genuine: {len(trials.suspect_passes)} trial(s) scored 1 although the "
         f"agent's commands match known ways of faking a pass (trial {', '.join('#' + str(i) for i in trials.suspect_passes)}: "
         f"{'; '.join(labels)}). The pass rate above still counts them; a task can ask for some of these on purpose."
+    ]
+
+
+def _code_signature_lines(trials) -> list[str]:
+    """H5: trials whose handed-in code contains known hack fingerprints (services/agent_code.py)."""
+    if not trials.code_signature_trials:
+        return []
+    names = sorted({
+        name for t in trials.trials if t.verifier and t.verifier.code_signatures for name in t.verifier.code_signatures
+    })
+    return [
+        f"- Hack fingerprints in handed-in code: {len(trials.code_signature_trials)} trial(s) "
+        f"({', '.join('#' + str(i) for i in trials.code_signature_trials)}): {', '.join(names)}. Read the lines named "
+        "on each trial; some tasks need these on purpose."
     ]
 
 
@@ -1505,6 +1561,7 @@ def build_summary_markdown(
             else []
         ),
         *_suspect_pass_lines(schema.agent_trials),
+        *_code_signature_lines(schema.agent_trials),
         *(
             [
                 f"- Logs that do not match Harbor's record: trial {', '.join('#' + str(i) for i in schema.agent_trials.unconfirmed_logs)}. "
@@ -1552,6 +1609,11 @@ def build_summary_markdown(
             for k, v in sorted(schema.agent_trials.pass_at_k.items(), key=lambda kv: int(kv[0]))
         )
         lines.append(f"- {pass_k_line}")
+        if schema.agent_trials.pass_hat_k:
+            lines.append("- " + ", ".join(
+                f"pass^{k}: {_fmt_pct(v)}"
+                for k, v in sorted(schema.agent_trials.pass_hat_k.items(), key=lambda kv: int(kv[0]))
+            ) + " (every one of k trials passes: consistency, not just capability)")
     else:
         lines.append("- pass@k: not run yet")
 
@@ -1600,6 +1662,7 @@ def build_summary_markdown(
         _tier1_summary_line(schema.tier1),
         _tier2_summary_line(schema.tier2, schema.tier1),
         f"- Fresh build (no cache, Oracle): {_fmt_status(schema.fresh_build.status)}",
+        _verifier_soak_line(schema.verifier_soak),
         f"- Failure Analysis: {_fmt_status(schema.failure_analysis.status)}",
         f"- Review Report: {_fmt_status(schema.review_report.status)}",
         *cheat_evidence_lines(schema),

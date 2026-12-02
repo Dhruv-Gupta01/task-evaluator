@@ -21,7 +21,7 @@ from pathlib import Path
 import yaml
 
 from app.config import docker_add_host_pairs, get_settings, host_env_for_subprocess
-from app.services import cheat_patterns, ctrf_validation, error_policy, log_check, infra_marker_scan, output_scan, refusal_detector, reward_kit_checks, verifier_report, versions, web_use
+from app.services import agent_code, cheat_patterns, ctrf_validation, error_policy, log_check, infra_marker_scan, output_scan, refusal_detector, reward_kit_checks, verifier_report, versions, web_use
 from app.services.llm import pricing
 from app.services.llm.base import Usage
 
@@ -729,6 +729,15 @@ def _parse_trial(
         if scanned:
             outcome.report["output_scan"] = scanned
             outcome.report["flags"] += output_scan.flags(scanned)
+        # H5: hack fingerprints in the code the agent handed in; H11: a fingerprint of that code, so passing
+        # trials can be compared with each other and with solution/ (see agent_code.py). Advisory.
+        hack = agent_code.signatures(trial_dir)
+        if hack:
+            outcome.report["code_signatures"] = hack
+            outcome.report["flags"] += agent_code.flag(hack)
+        code = agent_code.fingerprint(trial_dir, task_toml.parent if task_toml is not None else None)
+        if code:
+            outcome.report["code_fingerprint"] = code
         # J: a refusal scores 0 like a real failure; label it so the pass rate can be read both ways.
         refusal = refusal_detector.detect(
             trial_dir, reward, tool_calls, str(result.get("exception_info") or "")

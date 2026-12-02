@@ -1,4 +1,4 @@
-"""Six rules (five ported Flags plus H1, a possible answer lookup) that read stored results and say something a reviewer should know (advisory, never a gate).
+"""Seven rules (five ported Flags plus H1, a possible answer lookup, and H11, near-identical passes) that read stored results and say something a reviewer should know (advisory, never a gate).
 
 Adapted from the post-fixes branch's `flag_results.py`, where they were Flags 15.6, 15.11, 15.12, 15.31 and 15.36.
 This branch has no Flag framework or rulings, so each rule returns plain warning lines that start with the rule id;
@@ -172,8 +172,46 @@ def rule_answer_lookup(runs) -> list[str]:
             "before counting a pass as evidence of difficulty."]
 
 
+SAME_CODE = 0.85  # share of normalised code lines two passing trials (or a trial and solution/) have in common
+
+
+def rule_near_identical(runs) -> list[str]:
+    """H11 (gap analysis): passing agent trials that handed in nearly the same code as each other or as the task's
+    own solution/ (`code_fingerprint`, agent_code.py). Independent passes are what make a pass rate mean something;
+    a memorised or looked-up answer is not independent. Trials with too little code are not compared."""
+    from app.services import agent_code
+
+    passing = [(t.run_index + 1, _report(t).get("code_fingerprint"))
+               for t in sorted(_of(runs, "agent"), key=lambda r: r.run_index)
+               if t.reward is not None and t.reward >= 1]
+    passing = [(i, fp) for i, fp in passing if fp and fp.get("lines")]
+    lines = []
+    groups: list[set[int]] = []
+    for a in range(len(passing)):
+        for b in range(a + 1, len(passing)):
+            sim = agent_code.jaccard(passing[a][1]["lines"], passing[b][1]["lines"])
+            if sim is not None and sim >= SAME_CODE:
+                pair = {passing[a][0], passing[b][0]}
+                for g in groups:
+                    if g & pair:
+                        g |= pair
+                        break
+                else:
+                    groups.append(pair)
+    for g in groups:
+        lines.append(f"H11: passing trials {', '.join('#' + str(i) for i in sorted(g))} handed in nearly the same "
+                     f"code (at least {SAME_CODE:.0%} of normalised lines shared): the passes may not be independent "
+                     "(a memorised or shared answer). Read them before counting each as separate evidence.")
+    copies = [(i, fp["solution_overlap"]) for i, fp in passing
+              if fp.get("solution_overlap") is not None and fp["solution_overlap"] >= SAME_CODE]
+    if copies:
+        lines.append(f"H11: passing trial(s) {', '.join(f'#{i} ({o:.0%})' for i, o in copies)} handed in code that is "
+                     "mostly the task's own solution/: check whether the answer was memorised or looked up.")
+    return lines
+
+
 def evaluate(runs, other_runs, scored: tuple[int, int]) -> list[str]:
-    """All six rules. `scored` is (passed, scored trials) as the pass rate counts them. A rule that crashes
+    """All seven rules. `scored` is (passed, scored trials) as the pass rate counts them. A rule that crashes
     reports "rule error" instead of hiding the others."""
     checks = (
         ("15.6", lambda: rule_duplicate_names(runs)),
@@ -182,6 +220,7 @@ def evaluate(runs, other_runs, scored: tuple[int, int]) -> list[str]:
         ("15.31", lambda: rule_timeout_under_load(runs, other_runs)),
         ("15.36", lambda: rule_cheap_model(runs)),
         ("H1", lambda: rule_answer_lookup(runs)),
+        ("H11", lambda: rule_near_identical(runs)),
     )
     out: list[str] = []
     for rule_id, check in checks:

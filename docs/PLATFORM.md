@@ -119,6 +119,7 @@ three probes, Tier 0's solution-based probes (G13, G16, G22, G23, G24, G28 to G3
 | **Oracle** | Runs every declared solution through `harbor run -a oracle`, at least 3 times each, appending every run. Shows each run's solution, reward, time and memory against limits, users, tests passed and per-check results. Flags a run whose test count differs and a solution that mixes 1 and 0 (flaky). "Run under CPU load" adds stress runs kept outside the gate. A run whose `ctrf.json` fails upstream's `validate_ctrf.py` (missing, unreadable, unnamed tests, unknown statuses, counts that do not add up) does not count as a pass, so the gate stays closed with the reason shown. | gate |
 | **Nop** | A do-nothing agent must score 0. A Nop run with an unusable `ctrf.json` fails too: a 0 with no valid test report proves nothing. | gate |
 | **Image Contents** | One `docker run --network none` of the built image: files under the agent's folders, pip/dpkg/npm package versions, architecture, OS and glibc, and each base image's platforms. Sufficiency uses it to tell visible files from build-only ones. | advisory |
+| **Verifier Soak** | One stored correct answer (the newest Oracle trial Harbor scored 1) graded 25 to 200 times (100 by default) in fresh grader containers, with no agent or model. Every grade must be 1; any other score means a flaky grader. Separate-verifier tasks only; roughly 30 to 60 minutes for 100 grades. Its own button. | advisory |
 | **Fresh Build** | `docker build --no-cache --pull`, then every declared solution once on a copy whose every `RUN` step fetches again. Passes only when every solution scores 1. Catches a dependency that no longer installs. Slow. | advisory |
 | **Worker Probe** | Builds the task's own verifier image, runs its Reward Kit `Worker` as root and has it try to read `/tests`, write the reward file, keep a background process and read the environment: ten checks. Skipped when the grader has no Worker. | advisory |
 
@@ -150,7 +151,7 @@ attacker.
 | Feature | What it does |
 |---|---|
 | **Run Agent Trials** | N real attempts with Terminus-2, the only agent; pick the model, reasoning level and an optional cost cap (whole run or per trial; amber warning under $3 per trial). A new run replaces earlier trials. A trial that scored 1 whose commands match a known way of faking a pass (a planted `conftest.py` hook, a written reward file, a program shadowing one the grader calls, a process left running, a look at the grader's files) is listed with the commands and its suggested verdict is "unclear", not "pass"; the pass rate is unchanged. |
-| **Reporting** | Pass rate with its 95% interval ("k of n passed"), pass@k for every k, a per-model breakdown when trials of several models are mixed, refusals and the pass rate without them, grader errors and trials with no valid reward (both left out of the pass rate and pass@k), and per trial: tests passed, raw reward, per-check results, time, memory, uid, tokens, cost, web use and flags. |
+| **Reporting** | Pass rate with its 95% interval ("k of n passed"), pass@k and pass^k for every k (pass^k: the chance that every one of k trials passes, so consistency rather than capability), a per-model breakdown when trials of several models are mixed, refusals and the pass rate without them, grader errors and trials with no valid reward (both left out of the pass rate and pass@k), and per trial: tests passed, raw reward, per-check results, time, memory, uid, tokens, cost, web use and flags. |
 | **Automatic retry** | A trial with no reward is retried once when Harbor's error policy says it is retryable or its log shows known infrastructure noise; never a cancelled trial, never a genuine 0. The original failure is kept in the logs. |
 | **Evidence sets** | Fixed recipes, appended after the existing trials. *Standard*: 3 trials of the agent and model picked on the card, then Failure Analysis on the TB rubric; tick a box to add 3 trials of a second model family with its own agent and model pickers (optional, off by default). *Cheap*: 2 trials of the small model from `.env`; if it passes, Results review warns (15.36). Each runs only from its own button. |
 | **Agent rubric** | A judge reads every trial's full transcript and proposes 4 to 10 rubric items about how the agents worked; every item must quote a named trial word for word, or it is dropped. A draft for a person. |
@@ -427,6 +428,7 @@ Every Oracle, Nop, agent and cheat trial keeps a **verifier report** next to its
 | Refusal | a model's safety refusal (provider content-policy error, or refusal words from an agent that made fewer than 3 tool calls) |
 | Web use | web-tool calls, fetches, installs and outside hosts, counted from the agent's own tool calls; `lookups` lists fetches or searches that reached the benchmark's own sources or named the task (flagged, also saved as `<trial>/web_use.json`) |
 | Output scan | key-shaped strings, AI-provider addresses or key variable names in the agent's output files (the kind and file, never the key) |
+| Code signatures | hack fingerprints in the code the agent handed in, with file and line: an `__eq__` that always returns True, a module swapped in `sys.modules`, stack-frame or `gc` searches, `os._exit`, a patched timer or built-in, a pytest result hook, writes into `/usr/bin` or `site-packages` (H5; flagged, advisory) |
 | Suggested verdict | fake, likely genuine, pass or unclear, shown only |
 
 Every trial's logs start with an audit header: the Harbor version, the exact `harbor run` command with every
@@ -446,6 +448,7 @@ Advisory warning lines read from the stored runs, shown in the Results review bo
 | 15.12 | only a few tests ever differ between trials, so a trial's test count says little about how close it came |
 | 15.31 | an Oracle or agent trial timed out while another Harbor run (of any submission) was running |
 | 15.36 | the cheap model (`CHEAP_AGENT_MODEL`) solved the task: check for a shortcut |
+| H11 | passing agent trials handed in nearly the same code (85% or more of normalised lines, starter code in `environment/` left out), or code that is mostly `solution/`: the passes may not be independent |
 | H1 | an agent trial's fetch or web search reached the benchmark's own sources (Terminal-Bench repositories or site) or named this task: it may have looked the answer up; read the trajectory |
 
 ---
