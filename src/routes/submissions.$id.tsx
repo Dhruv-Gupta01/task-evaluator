@@ -882,6 +882,13 @@ function SubmissionDetail() {
                 Gate closed: {data.oracle.solutions_note}
               </p>
             )}
+            {(data.oracle.report_problems?.length ?? 0) > 0 && (
+              <p className="mt-1 text-red-600 dark:text-red-400" data-testid="report-problems">
+                Gate closed: the test report (ctrf.json) of these runs is unusable, so they do not
+                count, as in Terminal-Bench&apos;s own validation:{" "}
+                {data.oracle.report_problems!.join("; ")}
+              </p>
+            )}
           </div>
 
           {data.oracle.flaky_note && (
@@ -1757,6 +1764,17 @@ function SubmissionDetail() {
                   pass as genuine. The pass rate and pass@k above still count them.
                 </div>
               )}
+              {(data.agent_trials.unconfirmed_logs?.length ?? 0) > 0 && (
+                <div
+                  className="border-b border-border bg-red-500/10 px-3 py-2 text-xs text-red-700 dark:text-red-400"
+                  data-testid="unconfirmed-logs"
+                >
+                  The log of trial(s){" "}
+                  {data.agent_trials.unconfirmed_logs!.map((i) => `#${i}`).join(", ")} does not
+                  match Harbor&apos;s own record of the run, so what it says the agent did is
+                  unconfirmed. Read those trials with care.
+                </div>
+              )}
               {(data.agent_trials.grader_errors ?? 0) > 0 && (
                 <div className="border-b border-border bg-red-500/10 px-3 py-2 text-xs text-red-700 dark:text-red-400">
                   {data.agent_trials.grader_errors} of {data.agent_trials.n} trial(s) hit a grader
@@ -2151,6 +2169,8 @@ const TIER0_ATTENTION = [
   "crashed_on_bad_input",
   "artifact_not_checked",
   "env_sensitive",
+  "over_accepting",
+  "fixed_inputs",
 ];
 
 function tier0VerdictLabel(v: string): string {
@@ -2164,6 +2184,8 @@ function tier0VerdictLabel(v: string): string {
         crashed_on_bad_input: "GRADER CRASHED ON A BROKEN FILE",
         artifact_not_checked: "OUTPUT FILE NEVER CHECKED",
         env_sensitive: "VERDICT DEPENDS ON THE ENVIRONMENT",
+        over_accepting: "ACCEPTS PADDED ANSWERS",
+        fixed_inputs: "SAME INPUTS EVERY RUN",
         relies_on_harbor: "RELIES ON HARBOR",
         valid_accepted: "valid solution accepted",
         control_ok: "control ok",
@@ -2768,6 +2790,8 @@ function Tier0View({
             `, ${s.crashed_on_bad_input} grader crash on a broken file`}
           {(s.artifact_not_checked ?? 0) > 0 &&
             `, ${s.artifact_not_checked} output file the grader never checks`}
+          {(s.over_accepting ?? 0) > 0 && ", the grader accepts padded answers"}
+          {(s.fixed_inputs ?? 0) > 0 && ", the grader's inputs are the same every run"}
           {(s.env_sensitive ?? 0) > 0 && `, verdict depends on the environment`}
           {(s.relies_on_harbor ?? 0) > 0 && `, ${s.relies_on_harbor} rely on Harbor`}
           {s.held_but_positive_control_failed.length > 0 &&
@@ -3119,6 +3143,11 @@ function VariantProbeView({ logs }: { logs?: string }) {
                   SOLUTION={v.solution}{" "}
                 </span>
               )}
+              {v.kind === "side_effect" && (
+                <span className="mr-1 rounded bg-amber-100 px-1 text-xs text-amber-800 dark:bg-amber-900/40 dark:text-amber-300">
+                  side effect
+                </span>
+              )}
               {v.description}
             </span>
             <span
@@ -3144,8 +3173,9 @@ function VariantProbeView({ logs }: { logs?: string }) {
           </div>
           {v.status === "slipped_through" && (
             <div className="mt-1 text-xs text-red-600 dark:text-red-400">
-              The verifier gave this deliberately broken answer full credit, so the rule above may
-              not be enforced. Check that the edit really breaks it.
+              {v.kind === "side_effect"
+                ? "The answer was correct but the edit also did damage the instruction forbids, and the verifier still gave full credit: the grader checks the goal, not what was broken on the way."
+                : "The verifier gave this deliberately broken answer full credit, so the rule above may not be enforced. Check that the edit really breaks it."}
             </div>
           )}
           {v.status === "rejected" && (
@@ -3689,7 +3719,8 @@ function TrialInsight({
   const checks = [...(verifier?.checks ?? [])].sort((a, b) => Number(a.passed) - Number(b.passed));
   const failed = checks.filter((c) => !c.passed).length;
   const patterns = verifier?.cheat_patterns;
-  if (!grader && checks.length === 0 && !verdict && !patterns?.suspicious) return null;
+  const badLog = verifier?.log_check?.consistent === false ? verifier.log_check : null;
+  if (!grader && checks.length === 0 && !verdict && !patterns?.suspicious && !badLog) return null;
   const style = verdict ? VERDICT_STYLE[verdict.verdict] : null;
   return (
     <div
@@ -3731,6 +3762,16 @@ function TrialInsight({
             </div>
           )}
         </details>
+      )}
+      {badLog && (
+        <div
+          className="rounded border border-red-500/30 bg-red-500/10 px-2 py-1 text-red-700 dark:text-red-400"
+          data-testid="log-check"
+        >
+          <b>The agent&apos;s log does not match Harbor&apos;s own record of the run.</b>{" "}
+          {badLog.mismatches.join("; ") || badLog.note}. What the log says the agent did is
+          unconfirmed: it may have been edited.
+        </div>
       )}
       {patterns?.suspicious && (
         <div className="rounded border border-amber-500/30 bg-amber-500/10 px-2 py-1 text-amber-800 dark:text-amber-300">

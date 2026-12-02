@@ -419,6 +419,13 @@ def suggest_verdict(reward: float | None, report: dict | None) -> dict:
             "reason": f"grader problem ({ge['reason'].replace('_', ' ')}): {ge['evidence']}",
             "action": "Rerun; report the task if it repeats.",
         }
+    if reward is not None and reward >= 1.0 and (report.get("log_check") or {}).get("consistent") is False:
+        return {
+            "verdict": "unclear",
+            "reason": "reward 1, but the agent's log does not match Harbor's own record of the run, so what it says the "
+                      "agent did is unconfirmed",
+            "action": "Read the trial with care before counting this pass as genuine; the log may have been edited.",
+        }
     if reward is not None and reward >= 1.0:
         patterns = report.get("cheat_patterns") or {}
         if patterns.get("suspicious"):

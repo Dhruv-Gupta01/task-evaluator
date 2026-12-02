@@ -21,7 +21,7 @@ from pathlib import Path
 import yaml
 
 from app.config import docker_add_host_pairs, get_settings, host_env_for_subprocess
-from app.services import cheat_patterns, error_policy, infra_marker_scan, output_scan, refusal_detector, reward_kit_checks, verifier_report, versions, web_use
+from app.services import cheat_patterns, ctrf_validation, error_policy, log_check, infra_marker_scan, output_scan, refusal_detector, reward_kit_checks, verifier_report, versions, web_use
 from app.services.llm import pricing
 from app.services.llm.base import Usage
 
@@ -623,6 +623,24 @@ def _apply_probe(outcome: "TrialOutcome", probe: dict | None) -> None:
         )
 
 
+def oracle_exit_code(trial_dir: Path, result: dict) -> int | None:
+    """The non-zero exit code of an Oracle's solve.sh, else None. Harbor 0.26 and 0.27 both write it to
+    agent/exit-code.txt (checked live); 0.27 also raises NonZeroAgentExitCodeError, whose message is the fallback."""
+    if ((result.get("agent_info") or {}).get("name")) != "oracle":
+        return None
+    exc = result.get("exception_info") or {}
+    try:
+        code = int((trial_dir / "agent" / "exit-code.txt").read_text().strip())
+    except (OSError, ValueError):
+        code = None
+    if code:
+        return code
+    if exc.get("exception_type") == "NonZeroAgentExitCodeError":
+        match = re.search(r"code (-?\d+)", str(exc.get("exception_message") or ""))
+        return int(match.group(1)) if match else -1
+    return None
+
+
 def _parse_trial(
     result_path: Path,
     model: str | None = None,
@@ -692,6 +710,18 @@ def _parse_trial(
                 f"grader error ({grader_error['reason'].replace('_', ' ')}): {grader_error['evidence']}. "
                 "This says nothing about the agent; rerun the trial, and report the task if it repeats."
             )
+        # Gap 2: Terminal-Bench fails an Oracle or Nop run whose ctrf.json is missing or inconsistent, whatever the
+        # reward; the gates here do too (services/ctrf_validation.py, upstream's own validator).
+        if reward is not None and (trial_dir / "verifier").is_dir():
+            ctrf_found = ctrf_validation.check(trial_dir / "verifier")
+            outcome.report["ctrf_check"] = ctrf_found
+            if not ctrf_found["valid"]:
+                outcome.report["flags"].append(
+                    f"the test report is unusable: {ctrf_found['problem']}. Terminal-Bench fails an Oracle or Nop run "
+                    "like this whatever its reward, and so do the gates here."
+                )
+            elif ctrf_found["details_warning"]:
+                outcome.report["flags"].append(ctrf_found["details_warning"])
         outcome.report["flags"] += verifier_report.reward_file_flags(trial_dir / "verifier", reward)
         outcome.report["flags"] += verifier_report.harness_error_flags(trial_dir, reward)
         # The agent's own output talking to an AI model (a saved key, a provider's address): see output_scan.py.
@@ -714,12 +744,22 @@ def _parse_trial(
             )
         # What the agent did with the web, counted from its own tool calls. Terminal-Bench runs agents with
         # open internet and web tools on, so this is evidence for a reader, not a failure.
-        web = web_use.scan(trial_dir)
+        web = web_use.scan(trial_dir, web_use.task_slug(task_toml))
         outcome.report["web_use"] = web
+        if web is not None:  # beside the trial, so Failure Analysis's web_lookup criterion can read the counts
+            try:
+                (Path(trial_dir) / "web_use.json").write_text(json.dumps(web, indent=2), encoding="utf-8")
+            except OSError:
+                pass
         if web and web.get("used_web"):
             outcome.report["flags"].append(
                 "the agent used the web (" + web_use.describe(web) + "). Terminal-Bench runs agents with open internet, "
                 "so this is not a failure; check that it did not look the answer up."
+            )
+        if web and web.get("lookups"):  # gap analysis H1: advisory, a person decides
+            outcome.report["flags"].append(
+                "possible answer lookup: " + "; ".join(web["lookups"]) + ". Using the web is allowed, copying this "
+                "task's published answer is not; read the trajectory before counting this trial."
             )
         # Known ways of faking a pass, looked for in what the agent ran (services/cheat_patterns.py). A reward of 1
         # only says the grader was satisfied; this is what a reader should check before counting it as genuine.
@@ -737,6 +777,23 @@ def _parse_trial(
                 + ("It scored 1: read these commands before counting the pass as genuine. " if reward == 1.0 else "")
                 + "A task can ask for some of these on purpose, so this is evidence, not a verdict."
             )
+        # Harbor writes a reference solution's non-zero exit code to agent/exit-code.txt (0.26 and 0.27; 0.27 also
+        # raises NonZeroAgentExitCodeError) but still grades it, so a solution that crashes after writing the right
+        # answer can score 1. Say so.
+        oracle_exit = oracle_exit_code(trial_dir, result)
+        if oracle_exit:
+            outcome.report["oracle_exit_code"] = oracle_exit
+            outcome.report["flags"].append(
+                f"the reference solution exited with code {oracle_exit}. Harbor still graded what it left behind, so "
+                "a reward here does not show the solution works: fix solve.sh so it exits 0."
+            )
+        # Gap 4A: does the agent's log match Harbor's own record of the run? (services/log_check.py)
+        logged = log_check.check(trial_dir, result)
+        outcome.report["log_check"] = logged
+        log_check.save(trial_dir, logged)
+        log_flag = log_check.flag(logged, reward)
+        if log_flag:
+            outcome.report["flags"].append(log_flag)
         # E.6: a trial that ended on a model-request timeout, a full disk or a
         # Docker error was not decided by the task.
         exc = result.get("exception_info") or {}

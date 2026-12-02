@@ -1,4 +1,4 @@
-"""Five rules that read stored results and say something a reviewer should know (advisory, never a gate).
+"""Six rules (five ported Flags plus H1, a possible answer lookup) that read stored results and say something a reviewer should know (advisory, never a gate).
 
 Adapted from the post-fixes branch's `flag_results.py`, where they were Flags 15.6, 15.11, 15.12, 15.31 and 15.36.
 This branch has no Flag framework or rulings, so each rule returns plain warning lines that start with the rule id;
@@ -154,8 +154,26 @@ def rule_timeout_under_load(runs, other_runs) -> list[str]:
     return lines
 
 
+def rule_answer_lookup(runs) -> list[str]:
+    """H1 (gap analysis): agent trials whose web use reached the benchmark's own sources or named this task
+    (`web_use.lookups`, read from what went to the web). Using the web is allowed; this is for a person to read."""
+    hits = []
+    for t in sorted(_of(runs, "agent"), key=lambda r: r.run_index):
+        lookups = (_report(t).get("web_use") or {}).get("lookups") or []
+        if lookups:
+            hits.append((t, lookups))
+    if not hits:
+        return []
+    passed = [t for t, _ in hits if t.reward is not None and t.reward >= 1]
+    first = hits[0][1][0]
+    return [f"H1: {len(hits)} agent trial(s) may have looked this task's answer up "
+            f"(trial {', '.join('#' + str(t.run_index) for t, _ in hits)}; {len(passed)} of them passed). "
+            f"First: {first}. Using the web is allowed, copying a published answer is not: read those trajectories "
+            "before counting a pass as evidence of difficulty."]
+
+
 def evaluate(runs, other_runs, scored: tuple[int, int]) -> list[str]:
-    """All five rules. `scored` is (passed, scored trials) as the pass rate counts them. A rule that crashes
+    """All six rules. `scored` is (passed, scored trials) as the pass rate counts them. A rule that crashes
     reports "rule error" instead of hiding the others."""
     checks = (
         ("15.6", lambda: rule_duplicate_names(runs)),
@@ -163,6 +181,7 @@ def evaluate(runs, other_runs, scored: tuple[int, int]) -> list[str]:
         ("15.12", lambda: rule_separating(runs)),
         ("15.31", lambda: rule_timeout_under_load(runs, other_runs)),
         ("15.36", lambda: rule_cheap_model(runs)),
+        ("H1", lambda: rule_answer_lookup(runs)),
     )
     out: list[str] = []
     for rule_id, check in checks:

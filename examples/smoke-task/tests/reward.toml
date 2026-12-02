@@ -1,0 +1,3 @@
+# The reward is 1 only when every check in checks.py passes.
+[scoring.checks]
+aggregation = "all-pass"

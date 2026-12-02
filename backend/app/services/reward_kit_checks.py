@@ -146,10 +146,14 @@ def check_reward_kit(task_root: Path, report) -> None:
     if not any(_REWARDKIT.search(text) for _, text in files):
         report.add(
             "reward_kit_not_used",
-            "info",
-            "The grader does not use Reward Kit (plain pytest or a hand-written test.sh). That is allowed. "
-            "Terminal-Bench 4.1 moved 64 of its 66 tasks onto Reward Kit for the isolated runner, the named per-check "
-            "results and the clear line between a broken grader and a failed agent.",
+            "fail",
+            "The grader does not use Reward Kit (plain pytest or a hand-written test.sh). Terminal-Bench requires it: "
+            "\"Task verifiers in tests/ must use harbor-rewardkit\" (AGENTS.md, upstream #2294, 2026-11-21); 50 of its "
+            "51 tasks do. Write each graded condition as a named check (@criterion in a checks.py, with reward.toml and "
+            "harbor-rewardkit==0.2.4 locked in uv.lock), so the score is recorded per check and a broken grader is told "
+            "apart from a failed agent. The Worker is needed only when the grader runs or imports the agent's own code. "
+            "Upstream's CI itself only warns when reward-details.json is missing; here it is a red Static Check, which "
+            "blocks nothing (docs/reward-kit-rule.md; examples/smoke-task is a worked example).",
         )
         return
 

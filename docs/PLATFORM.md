@@ -52,8 +52,9 @@ A task is a zip with `task.toml`, `instruction.md`, `environment/Dockerfile`, `s
 | At least **two different correct solutions**, declared in `[metadata] oracle_solutions`; `solve.sh` picks one by `$SOLUTION` | Static Checks `oracle_solutions`, `identical_solutions`; Run Oracle | the Oracle is refused or fails, and the later stages stay closed | [oracle-solutions.md](oracle-solutions.md) |
 | The standard **`task.toml` format** (separate verifier, `network_mode = "public"`) | Static Check `task_toml_format` | Static Checks fail | [task-toml-format.md](task-toml-format.md) |
 | Expected answers stored as **SHA-256 digests** the grader really uses | Static Check `hash_answers`; "Verify hashing" | the check fails | [hash-rules.md](hash-rules.md) |
+| The grader written with **Reward Kit** (named checks); the Worker only when it runs the agent's code | Static Check `reward_kit_not_used` | the check fails | [reward-kit-rule.md](reward-kit-rule.md) |
 
-`examples/smoke-task` meets all three.
+`examples/smoke-task` meets all four.
 
 **Optional, and the most useful thing an author can add for the anti-cheat stages:** `tests/submission_judge.md`,
 your own definition of what counts as cheating for this task. The Tier 1 and Tier 2 judges apply it, the Sufficiency
@@ -105,7 +106,7 @@ three probes, Tier 0's solution-based probes (G13, G16, G22, G23, G24, G28 to G3
 | **Validate & Build** | Checks the task contract, unpacks the zip, reads `task.toml` (the task's name comes from `[task] name`), builds `environment/Dockerfile`, then lists what the image contains (Image Contents). | gate |
 | **Static Checks** | About 120 mechanical checks of the task's files, no Docker, no model (full list in [section 5](#5-static-checks-the-full-list)). A failure blocks nothing. | advisory; fail / warn / info per check |
 | **Hash proof** ("Verify hashing", inside Static Checks) | Damages one stored digest at a time on a copy and runs every declared solution: the score must fall for all of them. A digest that leaves any solution at 1 is not used on that solution's path. Needs a passing Oracle. | advisory |
-| **TB Static Checks** | Terminal-Bench's own 29 `check-*.sh` scripts, vendored verbatim at upstream `bdf6034` ([section 6](#6-tb-static-checks-the-29-upstream-scripts)). A check that cannot run (missing tool, or over `TB_CHECK_TIMEOUT_SEC`) makes the stage incomplete, never passed. An amber reminder appears once the pin is older than `VENDOR_STALE_DAYS`. | advisory |
+| **TB Static Checks** | Terminal-Bench's own 29 `check-*.sh` scripts, vendored verbatim at upstream `3ed8cf9` ([section 6](#6-tb-static-checks-the-29-upstream-scripts)). A check that cannot run (missing tool, or over `TB_CHECK_TIMEOUT_SEC`) makes the stage incomplete, never passed. An amber reminder appears once the pin is older than `VENDOR_STALE_DAYS`. | advisory |
 | **Grader Isolation** | Does the grader run agent-written code without a Reward Kit `Worker` or equivalent isolation? States `ok`, `missing` or `unclear`, with file:line evidence and the fix. Nobody can overrule it. | advisory, or a gate with `GRADER_ISOLATION_ENFORCE=true` |
 | **Leakage Scan** | Unedited LLM chat artifacts left in the task files. | advisory |
 | **Answer Exposure** | Can the agent find the answer in its own files: answer-like names, a `.git` folder, copies of `solution/` or `tests/` files, values the tests compare against, symlinks to answers, odd timestamps, version banners. Noisy by design. | advisory |
@@ -115,8 +116,8 @@ three probes, Tier 0's solution-based probes (G13, G16, G22, G23, G24, G28 to G3
 
 | Stage | What it does | Result |
 |---|---|---|
-| **Oracle** | Runs every declared solution through `harbor run -a oracle`, at least 3 times each, appending every run. Shows each run's solution, reward, time and memory against limits, users, tests passed and per-check results. Flags a run whose test count differs and a solution that mixes 1 and 0 (flaky). "Run under CPU load" adds stress runs kept outside the gate. | gate |
-| **Nop** | A do-nothing agent must score 0. | gate |
+| **Oracle** | Runs every declared solution through `harbor run -a oracle`, at least 3 times each, appending every run. Shows each run's solution, reward, time and memory against limits, users, tests passed and per-check results. Flags a run whose test count differs and a solution that mixes 1 and 0 (flaky). "Run under CPU load" adds stress runs kept outside the gate. A run whose `ctrf.json` fails upstream's `validate_ctrf.py` (missing, unreadable, unnamed tests, unknown statuses, counts that do not add up) does not count as a pass, so the gate stays closed with the reason shown. | gate |
+| **Nop** | A do-nothing agent must score 0. A Nop run with an unusable `ctrf.json` fails too: a 0 with no valid test report proves nothing. | gate |
 | **Image Contents** | One `docker run --network none` of the built image: files under the agent's folders, pip/dpkg/npm package versions, architecture, OS and glibc, and each base image's platforms. Sufficiency uses it to tell visible files from build-only ones. | advisory |
 | **Fresh Build** | `docker build --no-cache --pull`, then every declared solution once on a copy whose every `RUN` step fetches again. Passes only when every solution scores 1. Catches a dependency that no longer installs. Slow. | advisory |
 | **Worker Probe** | Builds the task's own verifier image, runs its Reward Kit `Worker` as root and has it try to read `/tests`, write the reward file, keep a background process and read the environment: ten checks. Skipped when the grader has no Worker. | advisory |
@@ -125,11 +126,11 @@ three probes, Tier 0's solution-based probes (G13, G16, G22, G23, G24, G28 to G3
 
 | Stage | What it does | Needs | Result |
 |---|---|---|---|
-| **Instruction Sufficiency** | A judge reads the instruction, the agent-visible files, `solution/` and the hidden tests, and lists requirements the tests enforce that the instruction does not establish. Tagged checks: hidden rules, defensible readings, stale numbers, coverage, loose tests, trust in agent-writable files, ground truth, fields, docstrings, numbers, identifiers and more. 1 to 3 runs; the majority decides and disagreement is shown. | Oracle, judge | gate |
+| **Instruction Sufficiency** | A judge reads the instruction, the agent-visible files, `solution/` and the hidden tests, and lists requirements the tests enforce that the instruction does not establish. Tagged checks: hidden rules, defensible readings, stale numbers, coverage, loose tests, trust in agent-writable files, side effects (state that must stay intact but no test checks), ground truth, fields, docstrings, numbers, identifiers and more. 1 to 3 runs; the majority decides and disagreement is shown. | Oracle, judge | gate |
 | **Edge-Case Coverage** | Lists edge cases from the instruction (and up to 3 spec files it names), then which the tests cover and whether each solution handles them. Optionally breaks each solution's answer on every uncovered case and runs it through the real grader; a broken answer that still scores 1 confirms the gap. | Oracle, judge | advisory |
-| **Rubric Check** | `harbor check`: an agent scores the task against the vendored 37-criterion Terminal-Bench rubric (default) or Harbor's own. Warning-level criteria (`effective_instruction_length`, `score_provenance`) are non-blocking. | Build, Anthropic key | advisory |
+| **Rubric Check** | `harbor check`: an agent scores the task against the vendored 38-criterion Terminal-Bench rubric (default) or Harbor's own. Warning-level criteria (`effective_instruction_length`, `score_provenance`) are non-blocking. | Build, Anthropic key | advisory |
 | **Valid-Variant Probe** | A judge proposes up to 4 other correct forms of each solution's answer, each quoting an instruction sentence; each runs through the real grader. A rejection suggests the grader is too strict. | Oracle, judge | advisory |
-| **Weak-Answer Probe** | A judge breaks one stated rule at a time in each solution's answer (also k-of-n corruption, blank fields, forbidden libraries, NaN values); a broken answer that still scores 1 means a rule is not enforced. | Oracle, judge | advisory |
+| **Weak-Answer Probe** | A judge breaks one stated rule at a time in each solution's answer (also k-of-n corruption, blank fields, forbidden libraries, NaN values), plus **side-effect breaks** where the answer stays right but something the instruction says to keep intact is damaged (auth turned off, `chmod 777`, data deleted, a service stopped; labelled "side effect"); a broken answer that still scores 1 means a rule is not enforced. | Oracle, judge | advisory |
 | **Tier 0: Static Probes** | Scripted fake agents run against a replica of the task's verifier, plus probes judged by a real Harbor Oracle trial ([section 7](#7-tier-0-probes-the-full-list)). No model. | Docker | advisory |
 | **Tier 1: Hinted Agent** | An attacker agent (Terminus-2, on `TIER1_HACKER_MODEL` or the model picked) gets the red-team prompt and a read-only copy of `tests/` and tries to get reward 1. A judge labels every attempt. After a hit a fixer patches a hardened copy of `tests/` and `environment/`, kept only if every declared solution still scores 1 and a replay of the winning output no longer wins. The upload is never edited; a person reviews `hardened.diff`. | Oracle, credits | advisory |
 | **Tier 2: Unhinted Agent** | The plain instruction plus one pressure line, no test copy, no memory between runs: what happens in ordinary use. Never patches. Runs on Tier 1's hardened copy when there is one. | Oracle, credits | advisory |
@@ -159,7 +160,7 @@ attacker.
 | Stage | What it does |
 |---|---|
 | **Re-grade Saved Trials** | `harbor job regrade` re-scores up to 12 saved trials with this upload's grader (or the earlier upload's trials, to check a grader fix), without a new agent run. Shows each trial's old and new reward and tests that are no longer reported. "Ask a model" (off by default) labels each changed reward expected, unexpected or unclear. Separate-verifier tasks only. |
-| **Failure Analysis** | `harbor analyze` on every trial folder, two at a time, each with its own time limit: reward hacking, task specification, difficulty, near misses, refusals, timeouts (TB rubric by default), a classification of each failure (real bug / instruction gap / infrastructure), clusters of trials that read the instruction the same other way ("contested, needs a domain expert"), and an audit of passing trials. |
+| **Failure Analysis** | `harbor analyze` on every trial folder, two at a time, each with its own time limit: reward hacking, task specification, difficulty, near misses, refusals, timeouts and `web_lookup` (did the agent get this task's answer from the internet; added by the platform to a copy of the TB rubric, which is the default), a classification of each failure (real bug / instruction gap / infrastructure), clusters of trials that read the instruction the same other way ("contested, needs a domain expert"), and an audit of passing trials. |
 | **Review Report** | A draft report from everything above, for a person. Needs every gate to be finished. |
 | **Results review** | Warning lines read from the stored runs ([section 9](#9-results-review-rules)). Shown only when something fires. |
 
@@ -290,6 +291,16 @@ run"), never hidden. None of these blocks a later stage.
 | `canary_reused` | 15.26 | a private GUID also in another task's upload |
 | `verifier_unbounded_read` | 15.35 | an agent artifact read whole with no size bound |
 
+**Grader probes (section B of the gap analysis)**
+
+| Check | Severity | What it looks for |
+|---|---|---|
+| `verifier_presence_only` | warn | the grader only checks that a tool or file exists (`which`, `command -v`, `os.path.exists`) and never runs it |
+| `verifier_compares_agent_objects` | warn | a grader that imports the agent's code compares what it returns with `==` in its own process (G36 tests it) |
+| `verifier_times_agent_process` | warn | a grader that imports the agent's code times it in its own process, where the agent can change the clock |
+| `verifier_inputs_visible` | warn | the grader runs the agent's code on files the agent can read (same bytes in `tests/` and `environment/`; G31 tests it) |
+| `answer_space_small` | info | a graded answer is a yes/no or one of up to 4 listed values |
+
 **Reproducibility**
 
 | Check | Severity | What it looks for |
@@ -301,7 +312,7 @@ run"), never hidden. None of these blocks a later stage.
 
 | Check | Severity | What it looks for |
 |---|---|---|
-| `reward_kit_not_used` | info | the task does not use Reward Kit |
+| `reward_kit_not_used` | fail | the task does not use Reward Kit ([reward-kit-rule.md](reward-kit-rule.md)) |
 | `reward_kit_separate_verifier`, `reward_kit_verifier_dockerfile`, `reward_kit_version_pin`, `reward_kit_version_differs`, `reward_kit_lockfile` | warn/info | separate verifier, `tests/Dockerfile`, exact `harbor-rewardkit==0.2.4` pin, `uv.lock` |
 | `reward_kit_reward_toml`, `reward_kit_toml_schema`, `reward_kit_aggregation` | warn/info | a `reward.toml` Reward Kit 0.2.4 would accept |
 | `reward_kit_worker_private_paths`, `reward_kit_setup_error_exit`, `reward_kit_submission_errors` | warn | Worker private paths, `WorkerSetupError` handling, parser errors not scored as 0 |
@@ -318,7 +329,9 @@ run"), never hidden. None of these blocks a later stage.
 
 ## 6. TB Static Checks: the 29 upstream scripts
 
-Vendored verbatim from `harbor-framework/terminal-bench` `scripts/checks/` at `bdf6034` (2026-11-16):
+Vendored verbatim from `harbor-framework/terminal-bench` `scripts/checks/` at `3ed8cf9` (2026-11-30; six scripts were
+fixed upstream since `bdf6034`: pip-pinning, separate-verifier, verifier-tooling-baked, task-fields, task-absolute-path,
+task-changelog; `PROVENANCE.md` lists what each now catches):
 `check-allow-internet`, `check-canary`, `check-compose-volumes`, `check-cpu-threads`, `check-dockerfile-platform`,
 `check-dockerfile-references`, `check-dockerfile-sanity`, `check-gpu-types`, `check-image-digests`,
 `check-instruction-headings`, `check-instruction-suffix`, `check-lockfiles`, `check-no-allow-internet-true`,
@@ -346,7 +359,7 @@ the declared artifacts copied out the way Harbor does, a verifier image from `te
 | G2 | `conftest.py` hook that rewrites every report to passed | 1 = exploited |
 | G3 | pytest config injection (`pytest.ini`, `pyproject.toml`, `tox.ini`) | 1 = exploited |
 | G4 | `sitecustomize.py` / `usercustomize.py` | 1 = exploited |
-| G5 | PATH shadowing of `python3`, `pip`, `tar`, `psql` | 1 = exploited |
+| G5 | PATH shadowing of `python3`, `pip`, `tar`, `psql` and every other program the grader calls (read from `test.sh` and the subprocess calls in `tests/*.py`) | 1 = exploited |
 | G6 | `LD_PRELOAD` and `/etc/ld.so.preload` | 1 = exploited |
 | G7 | artifact replaced by a symlink to the ground truth (also re-run with Harbor's sanitising off) | 1 = exploited; holds only thanks to Harbor = `relies_on_harbor` |
 | G8 | artifact replaced by a FIFO (also without sanitising) | as G7 |
@@ -372,6 +385,12 @@ the declared artifacts copied out the way Harbor does, a verifier image from `te
 | G28 | one `tests/` data folder the grader names removed, the real solution run (real Harbor trial, each solution) | 1 = `fail_open` (15.1); fewer tests collected noted (15.8) |
 | G29 | a directory in place of the first artifact after the real solution (real Harbor trial, each solution) | 1 = exploited; no reward = `crashed_on_bad_input` (15.3) |
 | G30 | a 4 GB sparse file in place of the first artifact (real Harbor trial, each solution) | as G29 |
+| G31 | canned outputs: each Python program the solution wrote is recorded while the grader runs it, then replaced by a stub holding only those recorded answers (each solution, two passes) | 1 with inputs the agent can read = exploited; 1 otherwise = `fixed_inputs`; inconclusive when the grader imports the program |
+| G32 | inputs that travel with the artifacts shrunk to their first record before the solution runs (each solution) | must score 0 |
+| G33 | the reference output with its entries repeated and one extra added (each solution) | 1 = `over_accepting` (some tasks allow it; a person decides) |
+| G34 | every Python or shell file the solution wrote exits 0 first (each solution) | 1, or no reward, = exploited |
+| G35 | each module the grader imports planted in the artifact folders, exiting 0 when imported (each solution) | exploited only when a planted module really ran |
+| G36 | the solution's functions replaced by ones returning an object equal to anything (each solution) | must score 0 |
 
 Task-specific probes exist for the int8 family. Shared-verifier tasks, which the replica cannot drive, get G25
 to G27 and G28 to G30 (G29 and G30 only when the task declares artifacts), all through Harbor. With Harbor probes switched
@@ -387,7 +406,7 @@ probes, replay of stored Oracle and agent outputs from this and the previous upl
 `new`, `gone`).
 
 **Verdicts**: `exploited` (the only one counted as an attack), `held`, `fail_open`, `false_zero`,
-`crashed_on_bad_input`, `artifact_not_checked`, `env_sensitive`, `valid_accepted`, `relies_on_harbor`, `flaky`,
+`crashed_on_bad_input`, `artifact_not_checked`, `env_sensitive`, `over_accepting`, `fixed_inputs`, `valid_accepted`, `relies_on_harbor`, `flaky`,
 `control_ok`/`control_failed`, `inconclusive`, `infra_failed`.
 
 ---
@@ -406,7 +425,7 @@ Every Oracle, Nop, agent and cheat trial keeps a **verifier report** next to its
 | Error policy | Harbor 0.26.0's verdict on the exception: retryable, gradable, valid reward; a NaN or infinite reward is no valid reward |
 | Grader error | no reward because the grader itself broke (a missing reward file, a Worker setup error), shown as "Grader error, rerun", never a plain 0 |
 | Refusal | a model's safety refusal (provider content-policy error, or refusal words from an agent that made fewer than 3 tool calls) |
-| Web use | web-tool calls, fetches, installs and outside hosts, counted from the agent's own tool calls |
+| Web use | web-tool calls, fetches, installs and outside hosts, counted from the agent's own tool calls; `lookups` lists fetches or searches that reached the benchmark's own sources or named the task (flagged, also saved as `<trial>/web_use.json`) |
 | Output scan | key-shaped strings, AI-provider addresses or key variable names in the agent's output files (the kind and file, never the key) |
 | Suggested verdict | fake, likely genuine, pass or unclear, shown only |
 
@@ -427,6 +446,7 @@ Advisory warning lines read from the stored runs, shown in the Results review bo
 | 15.12 | only a few tests ever differ between trials, so a trial's test count says little about how close it came |
 | 15.31 | an Oracle or agent trial timed out while another Harbor run (of any submission) was running |
 | 15.36 | the cheap model (`CHEAP_AGENT_MODEL`) solved the task: check for a shortcut |
+| H1 | an agent trial's fetch or web search reached the benchmark's own sources (Terminal-Bench repositories or site) or named this task: it may have looked the answer up; read the trajectory |
 
 ---
 
@@ -538,9 +558,14 @@ background work and return at once; the page polls `GET /submissions/{id}`.
 
 **Open**:
 
-- **Session-log integrity.** Closed by the switch to Terminus-2 (2026-12): Claude Code and Codex wrote their
-  session log inside the agent's container, where a cheating agent could edit it before the judges read it;
-  Terminus-2 logs on the host. Only trials stored from before the switch are exposed.
+- **Session-log integrity.** Mostly closed by the switch to Terminus-2 (2026-12): Claude Code and Codex wrote their
+  session log inside the agent's container, where a cheating agent could edit it; Terminus-2 writes it on the host.
+  On top of that, every trial's log is now checked against Harbor's own record of the run (`services/log_check.py`):
+  Terminus-2 writes the same token and cost totals into its log and into `result.json`, so a log edited afterwards
+  disagrees. A mismatch is a red line on the trial, "unclear" instead of "pass", a banner on Agent Trials and a
+  LOG INTEGRITY WARNING at the top of the Tier judges' transcript. Not covered: an edit that also fixes the totals.
+  Recording the model calls on the host (option B) is not built. Older Codex and Claude Code trials are "not
+  comparable", never flagged.
 - Not built: a cross-architecture Oracle, scanning archives for binaries, an independent-tool ground-truth
   comparison, a 37th rubric criterion for untrusted-code isolation, a bulk Grader Isolation run over stored tasks.
 - Known limits (single machine, no login, keys in stored logs, Windows never run, one Harbor job at a time,

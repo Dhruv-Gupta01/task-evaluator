@@ -6,7 +6,7 @@ import re
 import shutil
 from pathlib import Path
 
-from app.services import author_rules, cheat_patterns, harbor_runner, harborignore, web_use
+from app.services import author_rules, cheat_patterns, harbor_runner, harborignore, log_check, web_use
 
 HINT_DIR = "/hinted-tests"
 _COPY_NAME = "_hinted_tests"  # folder inside environment/ (the Docker build context)
@@ -97,4 +97,7 @@ def condense_trajectory(trial_dir: Path | None, max_chars: int | None = None) ->
     used = web_use.scan(trial_dir)
     if used is not None:
         text = f"WEB USE (counted from the agent's tool calls): {web_use.describe(used)}\n" + text
+    warning = log_check.warning_line(trial_dir)
+    if warning:
+        text = warning + "\n" + text
     return text

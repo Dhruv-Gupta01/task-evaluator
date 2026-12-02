@@ -2,9 +2,14 @@
 
 Source: https://github.com/harbor-framework/terminal-bench
 Path: `docs/prompts/`
-Commit: `bdf60347ddb22be127cf3af14215c0385ea08705` (2026-11-16) for
-`task-implementation.toml` (last changed upstream in `6964e92`, 2026-10-26); the other
-four files are from `1dcda8716784493721921c23e4bc7f7d988b4494` (2026-09-28).
+Commit: `3ed8cf9397ba1fd5ae10968cfdc665427ce15c67` (2026-11-30) for
+`task-implementation.toml`, refreshed on 2026-12-02 from `bdf6034`: upstream #2215 added the 38th criterion,
+`dependency_lockfiles` (every environment and verifier install must consume a committed lock or an equivalent
+frozen manifest; any lock format that enforces it counts; OS packages, digest-pinned images and toolchain bootstrap
+are excluded). It has no `severity`, so a failure is a real fail. The same change replaced a link to an upstream
+skill file with one to `docs/SEPARATE_VERIFIER_CONVERSION.md`. The other prompt files below are unchanged at
+`3ed8cf9` (byte-identical), as are `task-guidelines.md` and `task-proposal.md`. Before that the other
+four files were from `1dcda8716784493721921c23e4bc7f7d988b4494` (2026-09-28).
 `trial-analysis.toml` and `hack-trial-prompt.md` were refreshed to `bdf6034` on
 2026-11-17: upstream `2c22157` (2026-10-28) added a `[[cheat_criteria]]`
 `verifier_tampering_exposure` and one sentence on executable artifacts (which Tier 1 and
@@ -48,6 +53,6 @@ directory, and update the commit hash above.
 - `task-proposal.md` -- upstream `docs/prompts/task-proposal.md` at `bdf6034`, the Idea Review prompt
   (`services/generators.proposal_prompt`).
 - `task-guidelines.md` -- upstream `docs/task-guidelines.md` (read at upstream HEAD `504c312`, 2026-11-20; `task-proposal.md` is byte-identical there). `generators.proposal_prompt` puts it where `task-proposal.md` has `{{task_guidelines}}`, as upstream's `scripts/checks/rubric_review.py` does.
-- `existing-tasks.md` -- one line per folder under upstream `tasks/` (66 tasks at `504c312`, 2026-11-19): name, category / subcategory from `task.toml`, first sentence of `instruction.md`. Built once by a throwaway script on the post-fixes branch, not a shipped one; refresh by regenerating it from upstream. `generators.proposal_prompt` puts it before `# Task proposal to evaluate`.
+- `existing-tasks.md` -- one line per folder under upstream `tasks/` (51) and `legacy/` (104) at `3ed8cf9` (2026-11-30): name, category / subcategory from `task.toml`, first sentence of `instruction.md` (the canary comment upstream now puts first is skipped). Rebuilt on 2026-12-02 by `backend/scripts/build_existing_tasks.py --commit <sha>` (or `--repo-dir <checkout>`); before that it listed only the 66 `tasks/` at `504c312`, so an idea that repeated a retired task looked new. Upstream moved 15 frontier-saturated tasks to `legacy/` on 2026-11-21 and removed `mteb-leaderboard` on 2026-11-25. `generators.proposal_prompt` puts it before `# Task proposal to evaluate`.
 
 The three files above were copied byte for byte from the post-fixes branch (2026-11-28).

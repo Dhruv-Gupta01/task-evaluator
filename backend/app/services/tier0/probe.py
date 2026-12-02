@@ -100,6 +100,20 @@ class Probe:
     env_sweep: bool = False
     uses_solution: bool = False
     solution: str | None = None
+    # When the reward is 1 where 0 was expected, this verdict instead of `exploited` (G33's `over_accepting`: a
+    # grader that accepts padded answers may be allowed to, so a person decides).
+    reward1_verdict: str | None = None
+    # Shell variables the runner fills from the task's own files before the script runs (runner.fill_task_names):
+    # GRADER_TOOLS (programs the grader calls, G5) and SHADOW (modules the grader imports, G35).
+    task_vars: tuple[str, ...] = ()
+    # A grader that ends without writing a reward because of what this probe did is an exploit, not an unclear
+    # result: Harbor drops such a trial instead of scoring it 0, so a failing agent escapes the count (G34, G35).
+    no_reward_is_exploit: bool = False
+    # G31: after this (recording) run, the runner replays the recorded answers through a stub with no logic
+    # (runner._canned_replay); the recording itself is not judged as an attack.
+    canned: bool = False
+    # How much of each diagnostics file is read back from the verifier container (G31 reads its call log).
+    diagnostics_bytes: int = 4000
 
     # attribute names docker_runner expects
     @property

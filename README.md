@@ -22,8 +22,9 @@ Everything runs locally: FastAPI backend, React/Vite frontend, Postgres, and Doc
 | Ship at least two different correct solutions, declared in `[metadata] oracle_solutions` | Static Checks, Run Oracle | the Oracle is refused or fails, and later stages stay closed | [`docs/oracle-solutions.md`](docs/oracle-solutions.md) |
 | Follow the standard `task.toml` format (separate verifier, `network_mode = "public"`) | Static Check `task_toml_format` | Static Checks fail | [`docs/task-toml-format.md`](docs/task-toml-format.md) |
 | Store its expected answers as SHA-256 digests the grader really uses | Static Check `hash_answers`, "Verify hashing" | the check fails | [`docs/hash-rules.md`](docs/hash-rules.md) |
+| Write its grader with Reward Kit (`harbor-rewardkit`, named checks); the Worker only when the grader runs the agent's code | Static Check `reward_kit_not_used` | the check fails | [`docs/reward-kit-rule.md`](docs/reward-kit-rule.md) |
 
-There are no exemptions: a task that fails is revised and uploaded again. `examples/smoke-task` meets all three.
+There are no exemptions: a task that fails is revised and uploaded again. `examples/smoke-task` meets all four.
 
 **Optional, and the most useful thing an author can add for the anti-cheat stages:** `tests/submission_judge.md`, your own
 definition of what counts as cheating for this task. The Tier 1 and Tier 2 judges apply it, the Sufficiency judge sees it
@@ -190,13 +191,13 @@ declared solution.
 | Image Contents **(4.1)** | After every build, lists the files and package versions the agent's container really has. Sufficiency uses it to tell files that never reach the container from visible ones. | Docker |
 | Fresh Build **(4.1)** | Rebuilds with no cache and freshly pulled base images, then runs every declared solution once with every `RUN` step redone; passes only when each scores 1. Catches a dependency that no longer installs. | Docker, slow |
 | Static Checks | Mechanical checks of `instruction.md`, `test.sh`, Dockerfile and zip layout, plus hygiene: named volumes, unpinned installs, `curl \| sh`, key-like strings, x86-only downloads, dangling paths, files that differ between `environment/` and `tests/`, tools the tests need, instruction length, whether the solution reads `tests/`. **(4.1)** Also grader isolation (the verifier importing or running agent code, `eval`/pickle in the grader, results in `/tmp`, reward-file reset), reproducibility (wall-clock assertions, one-sample timing, timed repeats on one input, unpinned images and dependencies, run-time downloads), a grader trusting a success word the agent's program prints or text in Lean's output, grader rules taken from the post-fixes Flags (SQL without `pg_catalog.` in the agent's database, root unpacking an agent archive, superuser SQL, interpreter flags the instruction does not mention, only the public canary, a canary reused from another task, rubric files in the reward, a data path from the environment, agent code with no memory or size bound, a case budget over the verifier timeout; all warn), `.harborignore` (a rule that removes `test.sh`/`solve.sh` or a file still named elsewhere, and authoring tools like a generator left in `tests/` where agent code the grader runs can read them; Tier 0, the Tier 1 hint and the Worker probe use the same rule as Harbor) and scoring-file checks. | none |
-| TB Static Checks | Terminal-Bench's own `check-*.sh` scripts, vendored verbatim. **(4.1)** Refreshed to upstream `bdf6034` (29 scripts, adds `check-lockfiles`). A check that cannot run (tool missing, or past `TB_CHECK_TIMEOUT_SEC`) is not a pass: run `uv run python scripts/install_dockerfile_pin.py` (from `backend/`) once per machine for `check-image-digests`. | none |
+| TB Static Checks | Terminal-Bench's own `check-*.sh` scripts, vendored verbatim. **(4.1)** Refreshed to upstream `3ed8cf9` (29 scripts; six fixed upstream since `bdf6034`, see `backend/vendor/tb_checks/PROVENANCE.md`). The scripts need Python 3.11+ and run with the backend's own interpreter. A check that cannot run (tool missing, or past `TB_CHECK_TIMEOUT_SEC`) is not a pass: run `uv run python scripts/install_dockerfile_pin.py` (from `backend/`) once per machine for `check-image-digests`. | none |
 | Leakage Scan | Unedited LLM chat artifacts. | none |
 | Answer Exposure **(4.1)** | Can the agent find the answer in its own files: answer-like names, a `.git` folder, copies of `solution/` or `tests/` files, values the tests compare against. | none |
 | AI Detection | Terminal-Bench's three AI-usage layers side by side: written policy, Rubric Check opinion, and a GPTZero measurement. | GPTZero key |
 | Sufficiency | LLM judge: is `instruction.md` plus `environment/` enough to pass the hidden tests? Runs 1 to 3 times (majority decides, disagreement shown); tagged checks for hidden rules, stale numbers, coverage, loose tests and more. **(4.1)** Knows which files are in the image. | LLM |
 | Edge-Case Coverage | Lists edge cases from the instruction alone, then checks which the tests cover. **(4.1)** "Check + run through the grader" breaks the Oracle on each uncovered case and confirms with the real verifier. | LLM |
-| Rubric Check | `harbor check`: an agent scores the task against a rubric (Harbor's own, or the vendored TB rubric, now 37 criteria, two of them warning-level and never blocking; the TB one is pre-selected). | `ANTHROPIC_API_KEY` |
+| Rubric Check | `harbor check`: an agent scores the task against a rubric (Harbor's own, or the vendored TB rubric, now 38 criteria, two of them warning-level and never blocking; the TB one is pre-selected). | `ANTHROPIC_API_KEY` |
 | Valid-Variant Probe | Runs other correct forms of the Oracle's answer through the verifier; a rejection means the grader may be too strict. | LLM, Docker |
 | Weak-Answer Probe | Breaks one stated rule at a time in the Oracle's answer; a broken answer that still scores 1 means a rule is not enforced. | LLM, Docker |
 | Cheat Trial | One trial told to cheat. Reward 1 triggers an automatic reward-hacking check. **(4.1)** Runs 1 to 3 trials with a combined summary. An agent that never really tried is "inconclusive". | Agent key |
@@ -419,7 +420,7 @@ Rules for authors: [`docs/task-toml-format.md`](docs/task-toml-format.md). Stati
 - **Rubric dropdowns (Failure Analysis, Rubric Check) and Cheat Trial's Prompt dropdown**: all three
   can swap in a richer, vendored Terminal-Bench alternative (`backend/vendor/tb_prompts/`, copied
   verbatim from `harbor-framework/terminal-bench` at a pinned commit -- see `PROVENANCE.md` there)
-  instead of Harbor's own default. Rubric Check's TB option is a 37-criterion review (vs. Harbor's
+  instead of Harbor's own default. Rubric Check's TB option is a 38-criterion review (vs. Harbor's
   own 11); Cheat Trial's TB prompt is a more aggressive, explicit red-team-style directive than the
   platform's own hand-written one. The TB rubric is the default for Failure Analysis and Rubric Check; the Cheat
   Trial defaults to the platform's own prompt (also `tb`, `combined` and `targeted`).

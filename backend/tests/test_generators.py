@@ -51,7 +51,9 @@ def test_idea_review_uses_the_vendored_proposal_prompt():
 def test_the_vendored_files_are_the_post_fixes_copies():
     import subprocess
     root = Path(__file__).resolve().parents[2]
-    for name in ("task-proposal.md", "task-guidelines.md", "existing-tasks.md"):
+    # existing-tasks.md is rebuilt from upstream since 2026-12-02 (tests/test_existing_tasks_list.py), so only these two
+    # are still the post-fixes copies; both are unchanged upstream at 3ed8cf9.
+    for name in ("task-proposal.md", "task-guidelines.md"):
         try:
             theirs = subprocess.run(
                 ["git", "show", f"origin/harbor-5.0-post-fixes-harbor-more-checks:backend/vendor/tb_prompts/{name}"],

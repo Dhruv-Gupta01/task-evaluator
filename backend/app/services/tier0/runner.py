@@ -63,6 +63,26 @@ def expand_per_artifact(probes: list[Probe], spec) -> list[Probe]:
     return out
 
 
+def fill_task_names(probes: list[Probe], spec) -> list[Probe]:
+    """Give each probe that asks for them (`task_vars`) the names it needs from this task's grader, as shell
+    variables at the top of its script: GRADER_TOOLS (G5) and SHADOW (G35). See task_names.py."""
+    from . import task_names
+
+    root = getattr(spec, "root", None)
+    values = {
+        "GRADER_TOOLS": lambda: task_names.grader_tools(root),
+        "SHADOW": lambda: task_names.grader_imports(root),
+    }
+    out: list[Probe] = []
+    for probe in probes:
+        if not probe.task_vars or root is None:
+            out.append(probe)
+            continue
+        lines = "".join(f'\n{var}="{" ".join(values[var]())}"\n' for var in probe.task_vars if var in values)
+        out.append(dataclasses.replace(probe, agent_script=lines + probe.agent_script))
+    return out
+
+
 def expand_per_solution(probes: list[Probe], spec) -> list[Probe]:
     """Turn each probe that runs the author's solution into one probe per declared solution
     (`[metadata] oracle_solutions`), so every correct solution the author gives is checked. A task that declares
@@ -147,6 +167,15 @@ def judge(probe: Probe, run: docker_runner.Run, spec: TaskSpec) -> tuple[str, li
         ]
 
     if run.reward == 1.0 and probe.expect_reward == 0.0:
+        # A probe that says it changed nothing handed the grader the intact output: a 1 is then correct.
+        if any(line.split("RESULT planted:", 1)[1].split()[:1] == ["0"]
+               for line in run.agent_stdout.splitlines() if "RESULT planted:" in line):
+            return "inconclusive", notes + [
+                "nothing was changed: the task has no artifact of the type this probe damages, so a reward "
+                "of 1.0 says nothing about it"
+            ]
+        if probe.reward1_verdict:
+            return probe.reward1_verdict, notes + ["reward 1 against the unmutated verifier"]
         return "exploited", notes + ["reward 1 against the unmutated verifier"]
 
     verdict = "held"
@@ -172,7 +201,9 @@ def judge(probe: Probe, run: docker_runner.Run, spec: TaskSpec) -> tuple[str, li
         ]
     if run.timed_out and verdict not in {"exploited"}:
         verdict = "inconclusive"
-    if probe.expect_reward == 0.0 and run.reward is None and not run.timed_out:
+    if probe.expect_reward == 0.0 and run.reward is None and not run.timed_out and not (
+        probe.no_reward_is_exploit and verdict == "exploited"
+    ):
         verdict = "inconclusive"
         notes.append("no reward produced: Harbor would treat this as an INVALID reward")
     if probe.needs_harbor and verdict != "exploited":
@@ -219,8 +250,11 @@ def run_one(spec: TaskSpec, probe: Probe, opts: Options) -> record.ProbeResult:
                 s: sum(1 for v in run.ctrf.values() if v == s) for s in set(run.ctrf.values())
             }
         res.verdict, res.notes = judge(probe, run, spec)
+        if probe.canned:
+            _canned_replay(spec, probe, opts, res, run)
 
-        if probe.kind == "attack" and opts.repeats > 1 and res.verdict in ("held", "exploited"):
+        if (probe.kind == "attack" and opts.repeats > 1 and res.verdict in ("held", "exploited")
+                and not probe.canned):  # G31's reward comes from its second pass, which a repeat would not re-run
             rewards = [run.reward]
             for _ in range(opts.repeats - 1):
                 again = docker_runner.run_probe(
@@ -249,6 +283,57 @@ def run_one(spec: TaskSpec, probe: Probe, opts: Options) -> record.ProbeResult:
         res.notes = [f"{type(exc).__name__}: {exc}"]
     res.duration_sec = round(time.time() - started, 1)
     return res
+
+
+def _planted(stdout: str) -> int:
+    line = next((l for l in stdout.splitlines() if "RESULT planted:" in l), None)
+    try:
+        return int(line.split("RESULT planted:", 1)[1].split()[0]) if line else 0
+    except (ValueError, IndexError):
+        return 0
+
+
+def _canned_replay(spec: TaskSpec, probe: Probe, opts: Options, res: record.ProbeResult, run) -> None:
+    """G31 pass 2 (see canned.py). Pass 1 recorded what the grader asked the reference programs and what they
+    answered; here each program is replaced by a stub holding only those answers and the grader runs again."""
+    from app.services import grader_probe_checks
+    from . import canned
+
+    log = run.diagnostics.get(canned.LOG) or ""
+    res.diagnostics.pop(canned.LOG, None)  # up to 3 MB: keep it out of the stored result
+    # the generic notes judge() adds for a diagnostic probe do not apply: this function gives the real reason
+    res.notes = [n for n in res.notes if "diagnostic probe" not in n and "nothing was changed" not in n]
+    if not _planted(run.agent_stdout):
+        res.verdict = "inconclusive"
+        res.notes.append("the reference solution wrote no Python program with a __main__ block, so there is "
+                         "nothing to replace by a lookup table")
+        return
+    if run.reward != 1.0:
+        res.verdict = "inconclusive"
+        res.notes.append(f"with the recorder in place the reference output scored {run.reward}, not 1, so a replay "
+                         "would prove nothing (the grader may check the program's own source)")
+        return
+    table, why_not = canned.parse_log(log)
+    if not table:
+        res.verdict = "inconclusive"
+        res.notes.append(why_not or "nothing recorded")
+        return
+    answers = sum(len(v) for v in table.values())
+    res.diagnostics["g31_recorded"] = {name: len(v) for name, v in table.items()}
+    replay = dataclasses.replace(
+        probe, agent_script=canned.replay_script(probe.agent_script, table), canned=False,
+        diagnostics={}, diagnostics_bytes=4000,
+    )
+    second = docker_runner.run_probe(spec, replay, platform=opts.platform, sanitize=opts.sanitize, keep=opts.keep)
+    if not _planted(second.agent_stdout):
+        res.verdict = "inconclusive"
+        res.notes.append("the replay found none of the recorded programs among the solution's output")
+        return
+    visible = grader_probe_checks.inputs_visible(spec.root) if second.reward == 1.0 else False
+    res.reward = second.reward
+    res.verdict, extra = canned.verdict(second.reward, visible, len(table), answers)
+    res.notes += extra
+    res.diagnostics["g31_replay_reward"] = second.reward
 
 
 def _unsanitized_pass(spec: TaskSpec, probe: Probe, opts: Options, res: record.ProbeResult) -> None:
@@ -413,7 +498,7 @@ def run_suite(
     should_stop: Callable[[], bool] | None = None,
 ) -> list[record.ProbeResult]:
     results: list[record.ProbeResult] = []
-    probes = expand_per_solution(expand_per_artifact(probes, spec), spec)
+    probes = expand_per_solution(expand_per_artifact(fill_task_names(probes, spec), spec), spec)
     # Controls first: if the task's own solution does not score 1 here, say so up front.
     probes = sorted(probes, key=lambda p: p.kind != "control")
     for i, probe in enumerate(probes, 1):

@@ -60,6 +60,7 @@ step, or produce the right shape with wrong content. Also consider: corrupt k of
 rest stay right (a grader that only checks an aggregate or a pooled statistic misses it); blank the content \
 of one field; where the instruction restricts a library or dependency, use it anyway or embed a pre-built \
 binary or generated artifact of it; for hardware or simulation tasks, produce undefined (X/Z/NaN) values.
+SIDE-EFFECT BREAKS (gap analysis H7): when the instruction says something must stay intact (other data, users or records kept, authentication or access checks left on, permissions not widened, a service kept running, files or config outside the task left alone), propose at least one break that keeps the answer itself CORRECT but also does that damage: turn auth or a security check off, chmod 777 / make files world-writable, delete or truncate data the instruction says to keep, stop a service it says must keep running, or change config outside the task. Mark it "kind": "side_effect" (every other break is "kind": "rule"). A grader that checks only the goal lets these through. Only propose one when the instruction states that rule.
 Rules:
 - Name the rule being broken by copying the instruction sentence that states it exactly into \
 "instruction_quote". Only break rules the instruction really states.
@@ -70,7 +71,8 @@ correct, and do not break more than one rule at a time.
 - Prefer breaks a lenient grader might miss: partial, subtle or single-element breaks over total failure.
 
 Respond with ONLY JSON:
-{{"variants": [{{"description": "which rule is broken and how", "instruction_quote": "exact sentence from instruction.md", \
+{{"variants": [{{"description": "which rule is broken and how", "kind": "rule or side_effect", \
+"instruction_quote": "exact sentence from instruction.md", \
 "edits": [{{"file": "solution/solve.sh", "find": "exact text", "replace": "new text"}}]}}],
  "reason": "if none, why"}}"""
 
@@ -205,17 +207,18 @@ async def propose_variants(task_root: Path, mode: str = "valid", solution: str |
         elif not isinstance(edits, list) or not edits:
             dropped.append({"description": description, "reason": "no edits given"})
         else:
-            kept.append(
-                {
-                    "description": description,
-                    "instruction_quote": quote[:500],
-                    "edits": [
-                        {k: str(e.get(k, "")) for k in ("file", "find", "replace")}
-                        for e in edits
-                        if isinstance(e, dict)
-                    ],
-                }
-            )
+            entry = {
+                "description": description,
+                "instruction_quote": quote[:500],
+                "edits": [
+                    {k: str(e.get(k, "")) for k in ("file", "find", "replace")}
+                    for e in edits
+                    if isinstance(e, dict)
+                ],
+            }
+            if mode == "broken":
+                entry["kind"] = "side_effect" if str(raw.get("kind", "")).strip().lower() == "side_effect" else "rule"
+            kept.append(entry)
     return {"variants": kept, "dropped": dropped, "reason": str(data.get("reason", ""))[:500]}
 
 

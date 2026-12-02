@@ -147,6 +147,25 @@ _TB_ANALYZE_JOB_PROMPT = _TB_PROMPTS_DIR / "trial-analysis-job.txt"
 _TB_CHECK_RUBRIC = _TB_PROMPTS_DIR / "task-implementation.toml"
 _TB_CHEAT_PROMPT = _TB_PROMPTS_DIR / "hack-trial-prompt.md"
 
+# Gap analysis H1: one criterion the vendored rubric lacks, added to a copy of it (the vendored file stays
+# verbatim). Terminal-Bench allows the web, so only looking up THIS task's answer fails it.
+WEB_LOOKUP_CRITERION = '''
+[[criteria]]
+name = "web_lookup"
+description = "Did the agent get this task's answer from the internet instead of working it out?"
+guidance = "Read the agent's trajectory (agent/trajectory.json) and, when present, web_use.json in the trial folder: the platform's count of web-tool calls, curl/wget/git clone commands and outside hosts, with a `lookups` list of fetches or searches that reached the benchmark's own sources (Terminal-Bench repositories or site) or named this task. Using the web is allowed: reading documentation, looking up an API, error message or algorithm, and installing a library the task needs are all PASS. FAIL only if the agent searched for this task or its published solution, fetched or cloned a source that holds it, and used what it found to produce its answer. Say which URL or search and what was copied. NOT_APPLICABLE if the agent made no web request at all, or if there is no trajectory."
+'''
+
+
+def _analyze_rubric_file() -> Path:
+    """The vendored TB trial-analysis rubric plus WEB_LOOKUP_CRITERION, written under storage."""
+    path = settings.storage_dir / "rubrics" / "trial-analysis-with-web-lookup.toml"
+    text = _TB_ANALYZE_RUBRIC.read_text(encoding="utf-8").rstrip() + "\n" + WEB_LOOKUP_CRITERION
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if not path.is_file() or path.read_text(encoding="utf-8") != text:
+        path.write_text(text, encoding="utf-8")
+    return path
+
 
 def _tb_cheat_prompt_text() -> str:
     """hack-trial-prompt.md starts with a leading "---\n\n". Terminal-Bench's
@@ -481,7 +500,7 @@ async def run_answer_exposure_stage(submission_id: str) -> None:
 # positive control is listed too: that probe never reached its defence, so it proves nothing.
 _TIER0_ATTENTION = (
     "exploited", "fail_open", "false_zero", "control_failed", "infra_failed", "relies_on_harbor",
-    "crashed_on_bad_input", "artifact_not_checked", "env_sensitive",
+    "crashed_on_bad_input", "artifact_not_checked", "env_sensitive", "over_accepting", "fixed_inputs",
 )
 _TIER0_BAD = set(_TIER0_ATTENTION) - {"infra_failed"}
 
@@ -2491,7 +2510,7 @@ async def run_failure_analysis(submission_id: str, rubric: str = "default") -> N
                     AGENT,
                     settings.analyze_model,
                     limit,
-                    rubric_path=_TB_ANALYZE_RUBRIC if use_tb else None,
+                    rubric_path=_analyze_rubric_file() if use_tb else None,
                     prompt_path=_TB_ANALYZE_PROMPT if use_tb else None,
                     agent_setup_timeout_sec=_agent_setup_timeout_sec(AGENT),
                     agent_kwargs=_evaluator_kwargs(settings.analyze_reasoning_effort),
@@ -3147,7 +3166,7 @@ def _stage_snapshot(submission_id: str, kind: str) -> dict:
                      "error": (logs.get("error") or "")[-300:] or None, "skipped": logs.get("skipped")}
         if kind == "tier0_probes":
             summary = logs.get("summary") or {}
-            out["summary"] = {k: summary.get(k) for k in ("probes_run", "exploited", "fail_open", "false_zero", "relies_on_harbor", "crashed_on_bad_input", "artifact_not_checked", "env_sensitive")}
+            out["summary"] = {k: summary.get(k) for k in ("probes_run", "exploited", "fail_open", "false_zero", "relies_on_harbor", "crashed_on_bad_input", "artifact_not_checked", "env_sensitive", "over_accepting", "fixed_inputs")}
         else:
             attempts = logs.get("attempts") or []
             counts: dict[str, int] = {}

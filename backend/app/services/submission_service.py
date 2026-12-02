@@ -8,7 +8,7 @@ from app.config import get_settings
 from sqlalchemy.orm import object_session
 
 from app.models import LlmSpend, Run, Submission
-from app.services import ai_audit, cheat_patterns, cost_tables, grader_isolation, image_inventory, network_policy, result_rules, solution_variants, verifier_report, versions, web_use
+from app.services import ai_audit, cheat_patterns, cost_tables, ctrf_validation, grader_isolation, image_inventory, network_policy, result_rules, solution_variants, verifier_report, versions, web_use
 from app.services.harbor_runner import CODEX_BAKE_NOTE_MARKER
 from app.services.task_config import TaskConfig
 from app.services.tier2 import memory as tier2_memory
@@ -106,6 +106,13 @@ def _suggested_verdict(run: Run, verifier: dict | None) -> dict | None:
         return None
     reward = run.raw_reward if run.raw_reward is not None else run.reward
     suggestion = verifier_report.suggest_verdict(reward, verifier)
+    if run.kind in ("oracle", "oracle_stress") and (verifier or {}).get("oracle_exit_code"):
+        return {
+            "verdict": "unclear",
+            "reason": f"the reference solution exited with code {verifier['oracle_exit_code']}, so this reward does not show "
+                      "the solution works (the grader scored what it left behind)",
+            "action": "Fix solve.sh so it exits 0, and run the Oracle again.",
+        }
     if run.kind in ("oracle", "oracle_stress") and suggestion["verdict"] == "likely_genuine":
         # The reference solution is not an agent: when it fails named checks, the solution or
         # the grader is at fault, and a reviewer has to decide which.
@@ -175,6 +182,17 @@ def _nop_stage_result(run: Run | None) -> StageResult:
         # No reward at all means the run itself errored (build failure,
         # crash, timeout) — that must not display as a nop pass.
         return result
+    problem = ctrf_validation.problem(result.verifier.model_dump() if result.verifier else None)
+    if problem:
+        # Gap 2: an unusable test report fails Nop whatever the reward, as upstream's validation does.
+        return result.model_copy(update={
+            "status": "failed",
+            "suggested_verdict": SuggestedVerdict(
+                verdict="fake",
+                reason=f"the test report is unusable ({problem}), so this run proves nothing",
+                action="Fix test.sh so it writes a valid ctrf.json, and run Nop again.",
+            ),
+        })
     return result.model_copy(update={"status": _invert_status(result.status)})
 
 
@@ -200,7 +218,8 @@ def _oracle_solutions(submission: Submission, oracle_runs: list[Run]) -> tuple[l
     out = []
     for value in solution_variants.declared_values(root):
         mine = [r for r in oracle_runs if r.solution == value]
-        good = sum(1 for r in mine if r.reward == 1)
+        # a run counts only with a usable test report (gap 2; runs recorded before the check are not judged)
+        good = sum(1 for r in mine if r.reward == 1 and ctrf_validation.report_ok(_verifier(r)) is not False)
         out.append(OracleSolution(value=value, runs=len(mine), passed_runs=good,
                                   passed=good >= solution_variants.MIN_RUNS and good == len(mine)))
     found = solution_variants.oracle_problems(root)
@@ -216,7 +235,11 @@ def _oracle_solution_lines(schema) -> list[str]:
         return []
     per = "; ".join(f"SOLUTION={s.value}: {s.passed_runs} of {s.runs} runs passed" for s in oracle.solutions)
     line = f"- Oracle solutions (at least 2 required): {per or 'none declared'}"
-    return [line + (f" -- gate closed: {oracle.solutions_note}" if oracle.all_passed is not True and oracle.solutions_note else "")]
+    lines = [line + (f" -- gate closed: {oracle.solutions_note}" if oracle.all_passed is not True and oracle.solutions_note else "")]
+    if oracle.report_problems:
+        lines.append("- Oracle runs with an unusable test report (ctrf.json; they do not count, as in Terminal-Bench's own "
+                     "validation): " + "; ".join(oracle.report_problems))
+    return lines
 
 
 def _oracle_runs_result(submission: Submission) -> OracleRunsResult:
@@ -237,11 +260,16 @@ def _oracle_runs_result(submission: Submission) -> OracleRunsResult:
 
     statuses = {r.status for r in oracle_runs}
     all_terminal = statuses <= _TERMINAL
+    report_problems = [
+        (f"SOLUTION={r.solution} " if r.solution else "") + f"run #{r.run_index + 1}: {ctrf_validation.problem(_verifier(r))}"
+        for r in oracle_runs if ctrf_validation.report_ok(_verifier(r)) is False
+    ]
 
     all_passed = None
     if all_terminal:
         all_passed = (
             all(r.reward == 1 for r in oracle_runs)
+            and not report_problems
             and solutions_note is None
             and len(solutions) >= solution_variants.MIN_VALUES
         )
@@ -286,6 +314,7 @@ def _oracle_runs_result(submission: Submission) -> OracleRunsResult:
         status=status, n=n, runs=[_trial(r, expected) for r in oracle_runs], all_passed=all_passed,
         flaky=flaky, flaky_note=flaky_note, stress_runs=stress_runs, stress_note=stress_note,
         expected_tests=expected, grader_errors=grader_errors, solutions=solutions, solutions_note=solutions_note,
+        report_problems=report_problems,
     )
 
 
@@ -376,6 +405,10 @@ def _agent_trials_result(submission: Submission) -> AgentTrialsResult:
         r.run_index + 1 for r in agent_runs
         if r.status in _TERMINAL and r.reward == 1 and ((_verifier(r) or {}).get("cheat_patterns") or {}).get("suspicious")
     ]
+    unconfirmed = [
+        r.run_index + 1 for r in agent_runs
+        if r.status in _TERMINAL and ((_verifier(r) or {}).get("log_check") or {}).get("consistent") is False
+    ]
     rate_without = None
     if all_terminal and scored_n - refused > 0:
         rate_without = sum(1 for r in agent_runs if r.reward == 1) / (scored_n - refused)
@@ -386,6 +419,7 @@ def _agent_trials_result(submission: Submission) -> AgentTrialsResult:
         pass_rate_text=pass_rate_text,
         by_model=[ModelCount(**g) for g in result_rules.model_breakdown(agent_runs)],
         suspect_passes=suspect,
+        unconfirmed_logs=unconfirmed,
     )
 
 
@@ -812,6 +846,8 @@ def _agent_web_use_lines(schema) -> list[str]:
         f"- Web use: {totals['used_web']} of {totals['readable']} trial(s) looked something up on the web "
         f"({totals['web_tool_calls']} web-tool call(s), {totals['fetches']} curl/wget/git clone), "
         f"{totals['installs']} package install(s){hosts}. Open internet is Terminal-Bench's default."
+        + (f" {totals['lookups']} of them may have looked this task's answer up (see Results review)."
+           if totals.get("lookups") else "")
     ]
 
 
@@ -1039,6 +1075,10 @@ def _tier0_summary_line(t: Tier0Result) -> str:
         bits.append(f"{s['artifact_not_checked']} output file the grader never checks")
     if s.get("env_sensitive"):
         bits.append("verdict depends on the environment")
+    if s.get("over_accepting"):
+        bits.append("the grader accepts padded answers (repeats and an extra entry)")
+    if s.get("fixed_inputs"):
+        bits.append("the grader's inputs are the same every run (a lookup table of answers passes)")
     if s.get("held_but_positive_control_failed"):
         bits.append(f"{len(s['held_but_positive_control_failed'])} unproven")
     if s.get("control_ok") is False:
@@ -1465,6 +1505,14 @@ def build_summary_markdown(
             else []
         ),
         *_suspect_pass_lines(schema.agent_trials),
+        *(
+            [
+                f"- Logs that do not match Harbor's record: trial {', '.join('#' + str(i) for i in schema.agent_trials.unconfirmed_logs)}. "
+                "What those logs say the agent did is unconfirmed (it may have been edited)."
+            ]
+            if schema.agent_trials.unconfirmed_logs
+            else []
+        ),
         *(
             [
                 f"- Refused: {schema.agent_trials.refusals} of {schema.agent_trials.n} trials "

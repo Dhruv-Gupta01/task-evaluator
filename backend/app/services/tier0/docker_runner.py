@@ -331,7 +331,8 @@ def _exec_env_args(env: dict | None) -> list[str]:
 
 
 def _verify(spec: TaskSpec, run: Run, staged_dir: Path, platform: str | None,
-            mutant, keep: bool, diagnostics: dict, verifier_env: dict | None = None) -> None:
+            mutant, keep: bool, diagnostics: dict, verifier_env: dict | None = None,
+            diagnostics_bytes: int = 4000) -> None:
     """Build the verifier, restore the staged artifacts into it, score the run.
 
     Shared by run_probe and run_replay: from the verifier's point of view a scripted
@@ -408,7 +409,7 @@ def _verify(spec: TaskSpec, run: Run, staged_dir: Path, platform: str | None,
 
         for label, path in (diagnostics or {}).items():
             d = _run(["docker", "exec", ver_cid, "sh", "-c",
-                      f"cat {path} 2>/dev/null | tail -c 4000"], timeout=60, check=False)
+                      f"cat {path} 2>/dev/null | tail -c {int(diagnostics_bytes)}"], timeout=120, check=False)
             if d.stdout.strip():
                 run.diagnostics[label] = d.stdout.strip()
     finally:
@@ -508,7 +509,7 @@ def run_probe(spec: TaskSpec, probe, platform: str | None = None,
             _verify_under_settings(spec, run, staged_dir, platform, mutant, keep, verifier_envs)
         else:
             _verify(spec, run, staged_dir, platform, mutant, keep,
-                    getattr(probe, "DIAGNOSTICS", {}))
+                    getattr(probe, "DIAGNOSTICS", {}), diagnostics_bytes=getattr(probe, "diagnostics_bytes", 4000))
         return run
 
     finally:

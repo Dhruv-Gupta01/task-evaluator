@@ -12,7 +12,7 @@ import pytest
 from app.services import tb_static_checks, vendor_info
 from app.services.tb_static_checks import TbCheckResult, TbStaticCheckReport
 
-PINNED = "bdf60347ddb22be127cf3af14215c0385ea08705"
+PINNED = "3ed8cf9397ba1fd5ae10968cfdc665427ce15c67"  # upstream 3ed8cf9, 2026-11-30 (refreshed from bdf6034 on 2026-12-02)
 PINNED_IMAGE = "ubuntu:22.04@sha256:" + "b8b6ee6aa931ecd9d0d952abc34dc0e5f7c6a30c6bb71b079fe399fde0329c02"
 
 
@@ -24,11 +24,13 @@ def test_checks_are_the_pinned_upstream_set():
     assert {"check-lockfiles.sh", "check-lockfiles.py", "check-image-digests.sh"} <= names
 
 
-def test_rubric_has_37_criteria_two_of_them_warnings():
+def test_rubric_has_38_criteria_two_of_them_warnings():
     info = vendor_info.rubric_info()
     assert info["commit"] == PINNED
-    assert info["criteria"] == 37
+    assert info["criteria"] == 38
+    # upstream #2215 added dependency_lockfiles with no severity, so a failure of it is a real fail, not a warning
     assert info["warning_criteria"] == ["effective_instruction_length", "score_provenance"]
+    assert 'name = "dependency_lockfiles"' in vendor_info.RUBRIC_FILE.read_text()
 
 
 def _harbor_python() -> Path | None:
@@ -60,7 +62,8 @@ def test_harbor_check_accepts_the_rubric_with_severity():
     )
     assert proc.returncode == 0, proc.stderr
     out = json.loads(proc.stdout.strip().splitlines()[-1])
-    assert out["criteria"] == 37
+    assert out["criteria"] == 38
+    assert "dependency_lockfiles" in out["fields"]
     assert "score_provenance" in out["fields"]
 
 

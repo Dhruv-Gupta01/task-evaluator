@@ -25,7 +25,7 @@ from app.services.tier0 import docker_runner, oracle_probes, runner
 from app.services.tier0.probes import generic
 from tests._fixtures import make_task, write
 
-SOLUTION_PROBES = {"G13", "G16", "G22", "G23", "G24"}
+SOLUTION_PROBES = {"G13", "G16", "G22", "G23", "G24", "G31", "G32", "G33", "G34", "G35", "G36"}
 
 
 def task(tmp_path: Path, solutions=("fast", "slow"), artifacts='["/app/out.json"]') -> Path:

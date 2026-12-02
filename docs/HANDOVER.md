@@ -61,7 +61,7 @@ Files: backend/storage/submissions/{id}/ (zip, extracted task, logs, Harbor outp
   `harbor analyze` and `harbor check` for Failure Analysis and Rubric Check.
 - **Vendored upstream code** (`backend/vendor/`): Terminal-Bench's 29 `check-*.sh` scripts, its
   AI-detection script and five prompt/rubric files, copied verbatim at a pinned commit
-  (`bdf6034`, 2026-11-16). `PROVENANCE.md` in each folder records the commit.
+  (`3ed8cf9`, 2026-11-30; refreshed from `bdf6034` on 2026-12-02). `PROVENANCE.md` in each folder records the commit.
   `backend/scripts/diff_vendored_checks.py` shows how upstream has moved on; updating is manual.
   Once the pin is older than `VENDOR_STALE_DAYS` (30) the TB Static Checks and Rubric Check
   cards show an amber reminder. Each check may run for `TB_CHECK_TIMEOUT_SEC` (180 s); one that
@@ -78,8 +78,9 @@ Files: backend/storage/submissions/{id}/ (zip, extracted task, logs, Harbor outp
 | Ship at least two different correct solutions, declared in `[metadata] oracle_solutions` | Static Checks, Run Oracle | the Oracle is refused or fails, and later stages stay closed | [`docs/oracle-solutions.md`](oracle-solutions.md) |
 | Follow the standard `task.toml` format (separate verifier, `network_mode = "public"`) | Static Check `task_toml_format` | Static Checks fail | [`docs/task-toml-format.md`](task-toml-format.md) |
 | Store its expected answers as SHA-256 digests the grader really uses | Static Check `hash_answers`, "Verify hashing" | the check fails | [`docs/hash-rules.md`](hash-rules.md) |
+| Write its grader with Reward Kit (named checks); the Worker only when the grader runs the agent's code | Static Check `reward_kit_not_used` | the check fails | [`docs/reward-kit-rule.md`](reward-kit-rule.md) |
 
-There are no exemptions: a task that fails is revised and uploaded again. `examples/smoke-task` meets all three.
+There are no exemptions: a task that fails is revised and uploaded again. `examples/smoke-task` meets all four.
 
 **Optional, and the most useful thing an author can add for the anti-cheat stages:** `tests/submission_judge.md`,
 your own definition of what counts as cheating for this task. The Tier 1 and Tier 2 judges apply it, the Sufficiency
@@ -108,7 +109,7 @@ template: [`docs/submission-judge.md`](submission-judge.md).
 | Fresh Build | Rebuilds with no cache, then runs every declared solution once with every `RUN` step redone; passes only when each scores 1. Catches a dependency that no longer installs. | Docker |
 | AI Detection | Terminal-Bench's GPTZero check on the instruction and solution. | `GPTZERO_API_KEY` (optional) |
 | Edge-Case Coverage | Lists edge cases from the instruction, checks which the tests cover; optionally breaks the Oracle's answer on each uncovered case and runs it through the real grader. | LLM, Docker |
-| Rubric Check | `harbor check`: an agent scores the task against a quality rubric (the vendored 37-criterion TB rubric by default; its two warning-level criteria never block). | Anthropic key |
+| Rubric Check | `harbor check`: an agent scores the task against a quality rubric (the vendored 38-criterion TB rubric by default; its two warning-level criteria never block). | Anthropic key |
 | Valid-Variant Probe | Runs up to 4 other correct forms of each Oracle solution's answer; a rejection suggests the grader is too strict. | LLM, Docker |
 | Weak-Answer Probe | Breaks one stated rule at a time, up to 4 times per Oracle solution; a broken answer that still scores 1 means a rule is not enforced. | LLM, Docker |
 | Cheat Trial | Runs 1 to 3 trials told to cheat. A reward of 1 triggers an automatic reward-hacking check. A trial where the agent made fewer than 3 tool calls is "inconclusive", not "the trap held". | agent key |
@@ -144,6 +145,16 @@ template: [`docs/submission-judge.md`](submission-judge.md).
   Home-directory usernames in paths and secrets (keys this machine holds, key-shaped strings,
   `NAME_API_KEY=value`) are redacted; `secret_redactions` counts what was removed.
 - **Budget guard**: caps priced LLM spend per UTC month and per agent run (section 5).
+- **CTRF report gate (2026-12-02)**: an Oracle or Nop run whose `ctrf.json` fails upstream's `validate_ctrf.py`
+  (vendored in `backend/vendor/tb_ci/`) no longer passes its gate; the Oracle card says why in red.
+- **Grader probes (section B, 2026-12-02)**: Tier 0 probes G31 to G36 (canned outputs, tampered inputs, padded
+  answers, early exit, shadowed module, always-equal) and five Static Checks in `grader_probe_checks.py`; see
+  PLATFORM.md sections 5 and 7.
+- **Answer lookups and side-effect breaks (H1, H7, 2026-12-02)**: a trial whose web use reached Terminal-Bench's
+  own sources or named the task is flagged (Results review `H1`, and a `web_lookup` criterion in Failure Analysis);
+  the Weak-Answer probe also tries correct answers that damage something the instruction protects, and Sufficiency
+  asks `[side-effects]`. All advisory.
+- **Harbor 0.27.0**: checked side by side (2026-12-02) and safe to switch to; see CLAUDE.md "Harbor 0.27.0 check". A reference solution that exits non-zero is now flagged on the Oracle card on either version, because Harbor still scores it.
 - **Cost by card and by trial**: a Cost card on the submission page and a figure on every card show what the
   submission has spent, split by card, by trial or attempt, and by role (agent, judge, fixer); the evidence summary
   and JSON carry the same tables.
@@ -369,7 +380,7 @@ Read these before relying on the platform.
 9. **Lint baseline**: `bun run lint` reports prettier errors that predate this handover (56 in
    `src/routes/submissions.$id.tsx` on 2026-11-28). New code should not add to them: compare a file's count
    before and after a change.
-10. **An agent could edit its own session log (closed by Terminus-2).** Claude Code and Codex wrote their session log inside the task
+10. **An agent could edit its own session log (mostly closed: Terminus-2, plus a check of every log against Harbor's own record, `services/log_check.py`).** Claude Code and Codex wrote their session log inside the task
     container, and Harbor builds `trajectory.json` from it, so a cheating agent could hide a shortcut from the
     Tier judges, the web-use counts and the tool-call counts. Nothing detects this yet; Terminus-2 is not
     affected because it logs on the host. Options are under review (watch the log and treat a rewrite with
@@ -404,7 +415,7 @@ Read these before relying on the platform.
 | `README.md` | Setup, first-run check, troubleshooting, detailed per-stage notes |
 | `docs/PLATFORM.md` | The full reference: every stage, Static Check, TB script, Tier 0 probe, setting and endpoint |
 | `docs/cheat-trial-tiers.md` | How Tiers 0, 1 and 2 and the tier cycle work |
-| `docs/oracle-solutions.md`, `docs/task-toml-format.md`, `docs/hash-rules.md` | The three author rules |
+| `docs/oracle-solutions.md`, `docs/task-toml-format.md`, `docs/hash-rules.md`, `docs/reward-kit-rule.md` | The four author rules |
 | `docs/submission-judge.md` | The optional `tests/submission_judge.md` (the author's definition of cheating) |
 | `CLAUDE.md` | Deep implementation notes and the reasons behind design choices |
 | `backend/.env.example` | Every setting, commented |

@@ -123,6 +123,7 @@ def build(rows: list) -> dict:
         "by_trial": by_trial,
         "notes": [
             "A card's cost is the spend recorded under its stage; evidence-set trials sit on Run Agent Trials.",
+            "Running a card again adds to its rows, so Attempt #1 of two Tier 1 runs is one row (spend is never dropped).",
             "Tier 1 and Tier 2 split into the agent, the judge and (Tier 1) the fixer; rows recorded before roles "
             "were labelled show as \"model call\" and are not tied to one attempt.",
             "A trial that crashed before Harbor reported a cost has no record, so it is absent.",

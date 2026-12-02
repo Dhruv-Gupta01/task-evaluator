@@ -95,9 +95,20 @@ export interface WebUse {
   hosts: string[];
   examples: string[];
 }
+// Does the agent's log match Harbor's own record of the run? (backend services/log_check.py)
+export interface LogCheck {
+  consistent: boolean | null; // null: not comparable (another agent, or no totals)
+  agent: string | null;
+  sha256: string | null;
+  mismatches: string[];
+  note: string;
+}
 export interface VerifierReport {
   web_use?: WebUse | null;
   cheat_patterns?: CheatPatterns | null;
+  log_check?: LogCheck | null;
+  // Upstream's CTRF validation of this run's report; null = not checked (not graded, or recorded earlier).
+  ctrf_check?: { valid: boolean; problem: string | null; details_warning: string | null } | null;
   reward_raw: number | null;
   ctrf: CtrfSummary | null;
   details: { file: string; content: string } | null;
@@ -193,6 +204,8 @@ export interface AgentTrialsResult {
   // 1-based numbers of trials that scored 1 although the agent's commands match known ways of faking a pass.
   // pass_rate and pass_at_k still count them; a reader checks them first.
   suspect_passes?: number[];
+  // 1-based numbers of trials whose log does not match Harbor's own record (it may have been edited).
+  unconfirmed_logs?: number[];
   // Trials where the grader itself broke (no score). Left out of pass_rate, pass_at_k and the
   // refusal rate; rerun them.
   grader_errors?: number;
@@ -221,6 +234,8 @@ export interface AgentTrialsResult {
 export interface OracleRunsResult {
   solutions?: { value: string; runs: number; passed_runs: number; passed: boolean }[];
   solutions_note?: string | null;
+  // Runs whose ctrf.json is missing or inconsistent (upstream's validator): they never count for the gate.
+  report_problems?: string[];
   status: StageStatus;
   n: number;
   runs: TrialResult[];
@@ -413,6 +428,8 @@ export type Tier0Verdict =
   | "crashed_on_bad_input"
   | "artifact_not_checked"
   | "env_sensitive"
+  | "over_accepting"
+  | "fixed_inputs"
   | "relies_on_harbor"
   | "valid_accepted"
   | "control_ok"
@@ -728,6 +745,10 @@ export interface Tier0 {
     artifact_not_checked?: number;
     // the same correct output graded differently under another time zone, locale or hash seed (G24)
     env_sensitive?: number;
+    // the right answer padded with repeats and an extra entry still scored 1 (G33); some tasks allow it
+    over_accepting?: number;
+    // a stub replaying the reference program's recorded answers scored 1, on inputs the agent could not read (G31)
+    fixed_inputs?: number;
     relies_on_harbor?: number;
     // null = no control probe ran; false = the task's own solution did not score 1 here
     control_ok: boolean | null;
@@ -850,6 +871,9 @@ export interface VariantProbeResult {
 export interface VariantEntry {
   solution?: string | null; // the Oracle solution (SOLUTION value) this edit ran against
   description: string;
+  // weak-answer probe only: "side_effect" = the answer stays correct but something the instruction says to keep
+  // intact is damaged (gap analysis H7); "rule" = the answer itself breaks a stated rule
+  kind?: "rule" | "side_effect";
   instruction_quote: string;
   status: "accepted" | "rejected" | "caught" | "slipped_through" | "did_not_run";
   reward: number | null;

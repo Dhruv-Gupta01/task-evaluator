@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from app.services.hygiene_checks import _own_files, run_hygiene_checks
-from app.services import author_rules
+from app.services import author_rules, grader_probe_checks
 from app.services.agent_user_checks import check_agent_user
 from app.services.pinning_checks import check_hf_revisions, check_licences_and_size, check_toolchain_pinning
 from app.services.grader_rules import check_grader_rules
@@ -140,6 +140,8 @@ def check_test_sh(test_sh_path: Path, report: StaticCheckReport, reward_kit: boo
         ("test_sh_rc_capture", _RC_CAPTURE_RE, "rc=$? capture present"),
     ]
     rk_notes = {
+        "test_sh_pwd_guard": "not applicable: the grader is Reward Kit, which sets its own working folder (none of "
+        "upstream's 50 Reward Kit tasks has this pytest-template guard)",
         "test_sh_ctrf_flag": "not applicable: the grader is Reward Kit, not pytest; its per-check results are in reward-details.json",
         "test_sh_rc_capture": "not applicable: the grader is Reward Kit, which writes the reward itself, so there is no pytest exit code to capture",
     }
@@ -477,5 +479,6 @@ def run_static_checks(task_root: Path, other_canaries: dict[str, list[str]] | No
     _hashed_answers(task_root, report)
     _oracle_solutions(task_root, report)
     author_rules.check(task_root, report)
+    grader_probe_checks.check_all(task_root, report)
     _toml_format(task_root, report)
     return report

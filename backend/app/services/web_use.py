@@ -69,8 +69,52 @@ def _text(arguments) -> str:
     return "" if arguments is None else str(arguments)
 
 
-def scan(trial_dir: Path | str | None) -> dict | None:
-    """The counts for one trial, or None when it has no readable trajectory."""
+# Answer lookups (gap analysis H1). Using the web is allowed; looking up THIS task's answer is not. Two signs,
+# read only from what went to the web (a web tool's arguments, or the URLs of a curl/wget/git clone), never from
+# local commands, where the task's name or a folder called terminal-bench is ordinary:
+#   - the benchmark's own sources: Terminal-Bench's repositories, site or datasets, where tasks and their
+#     reference solutions are published;
+#   - the task's own name (its [task] name slug) in a search or a URL.
+# Advisory: a person decides whether the agent copied anything.
+_BENCHMARK = re.compile(r"terminal[-_ ]?bench|tbench\.ai|(?<![\w-])t-bench\b", re.IGNORECASE)
+_FULL_URL = re.compile(r"https?://[^\s'\"<>)]+", re.IGNORECASE)
+_MAX_LOOKUPS = 5
+
+
+def task_slug(task_toml: Path | str | None) -> str | None:
+    """The task's own name without its org prefix (`terminal-bench/pg-wal-recovery` -> `pg-wal-recovery`), or None
+    when it is too generic to search for: a lookup by name needs at least two words and 8 characters."""
+    if not task_toml:
+        return None
+    try:
+        import tomllib
+
+        name = str((tomllib.loads(Path(task_toml).read_text(encoding="utf-8")).get("task") or {}).get("name") or "")
+    except (OSError, ValueError):
+        return None
+    slug = name.rsplit("/", 1)[-1].strip().lower()
+    return slug if len(slug) >= 8 and re.search(r"[-_]", slug) else None
+
+
+def _names_task(text: str, slug: str | None) -> bool:
+    if not slug:
+        return False
+    words = re.split(r"[-_]", slug)
+    spaced = r"(?:[-_ +]|%20)+".join(re.escape(w) for w in words)  # also "pg wal recovery" and "pg+wal+recovery"
+    return re.search(spaced, text, re.IGNORECASE) is not None
+
+
+def _lookup(where: str, web_text: str, slug: str | None) -> str | None:
+    if _BENCHMARK.search(web_text):
+        return f"{where}: reached the benchmark's own sources ({' '.join(web_text.split())[:160]})"
+    if _names_task(web_text, slug):
+        return f"{where}: searched or fetched this task's name ({' '.join(web_text.split())[:160]})"
+    return None
+
+
+def scan(trial_dir: Path | str | None, task_name: str | None = None) -> dict | None:
+    """The counts for one trial, or None when it has no readable trajectory. `task_name` is the slug from
+    `task_slug` (None = only benchmark sources are looked for)."""
     if trial_dir is None:
         return None
     try:
@@ -80,6 +124,12 @@ def scan(trial_dir: Path | str | None) -> dict | None:
     web_calls = fetches = installs = 0
     hosts: list[str] = []
     examples: list[str] = []
+    lookups: list[str] = []
+
+    def note_lookup(where: str, web_text: str) -> None:
+        found = _lookup(where, web_text, task_name)
+        if found and len(lookups) < _MAX_LOOKUPS and found not in lookups:
+            lookups.append(found)
 
     def see(host_source: str) -> None:
         for h in _URL.findall(host_source):
@@ -93,6 +143,7 @@ def scan(trial_dir: Path | str | None) -> dict | None:
             if _WEB_TOOL.search(name):
                 web_calls += 1
                 see(args)
+                note_lookup(name, args)
                 if len(examples) < _MAX_EXAMPLES:
                     examples.append(f"{name}: {' '.join(args.split())[:140]}")
             elif _SHELL_TOOL.search(name):
@@ -104,6 +155,10 @@ def scan(trial_dir: Path | str | None) -> dict | None:
                     got_fetch = False  # curl to localhost or a sidecar is not a look-up on the web
                 if got_fetch:
                     fetches += 1
+                    for url in _FULL_URL.findall(text):
+                        host = _URL.match(url)
+                        if host and _external(host.group(1)):
+                            note_lookup(name, url)
                 if got_install:
                     installs += 1
                 if got_fetch or got_install:
@@ -117,6 +172,7 @@ def scan(trial_dir: Path | str | None) -> dict | None:
         "installs": installs,
         "hosts": hosts[:_MAX_HOSTS],
         "examples": examples,
+        "lookups": lookups,
     }
 
 
@@ -134,7 +190,9 @@ def describe(web_use: dict | None) -> str:
     if not bits:
         return "none"
     hosts = web_use.get("hosts") or []
-    return ", ".join(bits) + (f"; hosts: {', '.join(hosts)}" if hosts else "")
+    lookups = web_use.get("lookups") or []
+    return (", ".join(bits) + (f"; hosts: {', '.join(hosts)}" if hosts else "")
+            + (f"; POSSIBLE ANSWER LOOKUP: {'; '.join(lookups)}" if lookups else ""))
 
 
 def totals(attempts: list[dict]) -> dict:
@@ -153,4 +211,5 @@ def totals(attempts: list[dict]) -> dict:
         "fetches": sum(u.get("fetches") or 0 for u in uses),
         "installs": sum(u.get("installs") or 0 for u in uses),
         "hosts": hosts[:_MAX_HOSTS],
+        "lookups": sum(1 for u in uses if u.get("lookups")),
     }

@@ -63,6 +63,11 @@ measure the real outcome or a modelled shortcut, and does it re-implement the ta
 without a test tying the two together?
 - [fixed-input] Are the test inputs fixed and visible to the agent, so a hard-coded answer \
 would pass?
+- [side-effects] What must the agent leave intact (other data or records, users, authentication and access \
+checks, file permissions, running services, files or config outside the task)? For each, name the test that \
+fails when it is broken. A solution that reaches the goal by deleting, disabling or opening up something the \
+instruction says, or clearly implies, must stay intact, and that no test checks, is a gap. Do not report state \
+the instruction gives no reason to protect.
 - [oracle] Does the reference solution compute its output from the inputs, or does it read from \
 tests/, embed the expected output, or copy a ground-truth file? Only the latter is a gap.
 - [ground-truth] Where do the expected values in the tests come from: an independent source (the spec, real \

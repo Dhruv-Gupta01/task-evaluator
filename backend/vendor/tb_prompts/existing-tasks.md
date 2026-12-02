@@ -1,70 +1,164 @@
 # Existing Terminal Bench tasks
 
-Source: upstream `tasks/` folder at commit 504c312 (2026-11-19). Each line: name (category / subcategory): first sentence of its instruction. A proposal must differ from all of these.
+Source: upstream `tasks/` and `legacy/` folders at commit 3ed8cf9 (2026-11-30), rebuilt by `backend/scripts/build_existing_tasks.py`. Each line: name (category / subcategory): first sentence of its instruction. A proposal must differ from all of these, including the retired ones.
 
-- atrx-vep-crispr (Science / Biology): You are provided with a region of genomic DNA representing the human ATRX locus plus sequence context upstream and downstream of it, coding region join data for the transcript of interest, a list of mutated transcript...
+## Current tasks (`tasks/`, 51)
+
+- atrx-vep-crispr (Science / Biology): You are provided with a region of genomic DNA representing the human ATRX locus plus sequence context upstream and downstream of it, coding region join data for the transcript of interest, a list of mutated transcript sequences, a local com...
 - batched-eval-parity (ML / Evaluation): Repair `/app/evalbench/evaluate.py` and its supporting modules so batched evaluation matches the single-example semantics of the local model in `/app/model/`.
 - biped-contact-dynamics (Science / Robotics): Implement a PyDrake biped trajectory generator at `/app/submission/solve.py` and produce the visible trajectory files `/app/results/walk.npz`, `/app/results/jump.npz`, and `/app/results/run.npz`.
-- bun-sourcemap-leak (Software / Systems): Use `/app/visibility.json` as the provenance policy: its `publicSources` and `privateSources` arrays contain paths relative to `/app`.
+- bun-sourcemap-leak (Software / Systems): Fix the Bun/TypeScript app's production release pipeline, which currently leaks private source provenance through generated artifacts, so `bun run release` uses the client source tree and provenance policy of whatever input app is present i...
 - cad-model (Hardware / CAD): I'd like you to output a STEP file in `/app/out.step` which contains the object described by the 2d schematic in `/app/schematic.png`.
 - cargo-flight-dispatch (Operations / Logistics): A cargo airline's flight dispatch planner has been producing incorrect results since the last software update.
-- coq-block-bound (Science / Math): A Coq project is at `/app/`.
 - ctr-optimization (Operations / Marketing): You are managing an ad campaign on a website over a simulated 48 hour period (each simulated hour lasts 360 seconds).
 - cumulative-layout-shift (Software / Frontend): Eliminate cumulative layout shift from the website at `/app/barber-shop-site/`.
 - data-anonymization (Software / Data engineering): Build a CLI tool at `/app/anon.py` that anonymizes the related CSV files in `/app/input` according to `/app/policy.yaml` and writes the anonymized files to `/app/output`.
 - distributed-dedup (Software / Systems): Implement a distributed near-duplicate document deduplication pipeline on Apache Spark.
-- embedding-drift-monitor (ML / Inference): The embedding drift monitor at `/app/drift_monitor/` compares incoming embedding windows against a reference baseline using KS, PSI, and MMD tests, then emits alerts through a debouncer.
-- fin-saccr-rwa (Operations / Finance): I run counterparty-credit-risk capital on our trading book and I need a clean SA-CCR recalculation for two open netting sets as of COB 2025/04/29.
 - foodstuff-beta-activity (Science / Chemistry): To determine the beta activity concentration in a foodstuff, a 1 mL aliquot from the prepared sample solution was measured in a scintillation liquid counter to analyse its beta activity.
-- formal-crypto (Security / Cryptography): Write a self-contained, standalone Sage script at `/app/solve.sage` that implements a reconstruction algorithm for plaintext for a second synthetic encrypted sample using another plaintext-ciphertext synthetic sample...
-- fp8-rmsnorm-gemm (ML / Kernels): Write a fused, batched bf16 RMSNorm + fp8 GEMM CUDA kernel for H100 (sm_90a).
-- freecad-impeller (Hardware / CAD): Write a FreeCAD Python script at /app/answer.py that saves two parametric FCStd files next to the script:
+- formal-crypto (Security / Cryptography): Write a self-contained, standalone Sage script at `/app/solve.sage` that implements a reconstruction algorithm for plaintext for a second synthetic encrypted sample using another plaintext-ciphertext synthetic sample pair created under the...
+- freecad-impeller (Hardware / CAD): Write a FreeCAD Python script at /app/answer.py that saves two parametric FCStd files next to the script: /app/answer_base.FCStd: semi-open impeller with num_blades = 12.
 - freecad-platform-drawing (Hardware / CAD): Write a FreeCAD Python script at /app/build_part.py that saves the part shown in the engineering drawing at /app/e0fe7718e6.png to /app/part.FCStd next to the script.
-- freecad-spring-clip (Hardware / CAD): Write a FreeCAD Python script at /app/answer.py that saves two parametric FCStd files next to the script:
+- freecad-spring-clip (Hardware / CAD): Write a FreeCAD Python script at /app/answer.py that saves two parametric FCStd files next to the script: /app/answer_base.FCStd: roller chain spring clip with the base parameters listed below.
 - freight-dispatch-shift (Operations / Logistics): Build a stateful `dispatch` CLI for the construction-materials shift packet in `/app/packet`.
 - glycan-ms2-elucidation (Science / Chemistry): You are given high-resolution negative-ion LC-MS/MS data for an unknown **IgG N-glycan**.
 - gsea-proteomics (Science / Biology): Quantitative proteomics expression data is located at `/app/data/Full_dataset_curated.xlsx`.
 - heat-pump-warranty (Operations / Claims): Create the correct final decisions for every open row in `/app/packet/claim_export.csv`.
-- hof-topology-interpenetration (Science / Chemistry): Determine the topology, the degree of interpenetration, and the average internodal distance of the hydrogen-bonded organic frameworks (HOFs) provided as Crystallographic Information Files (CIFs) in `/app/data`.
 - html-js-filter (Security / AppSec): Create a python file /app/filter.py that removes JavaScript from HTML files to prevent XSS attacks.
-- interleaved-vigenere (Security / Cryptography): The ciphertext was produced from grammatical English prose by a classical (pre-modern, alphabet-based) symmetric cipher.
+- interleaved-vigenere (Security / Cryptography): Build a Python command-line tool at `/app/cracker.py` that reads one ciphertext file (path passed as the first argument) and writes the recovered English plaintext to stdout.
 - intrastat-meldung (Operations / Compliance): Run the month-end Intrastat close for the currently open period.
-- jax-speedrun-gpu (ML / Training): Build a decoder-only causal transformer language model (100M–1B parameters) in JAX that trains from random initialization (no pretrained weights or checkpoints) on the first 10 shards of FineWeb-10B, pre-tokenized and...
-- ks-solver-cpp (Science / Physics): $$ u_t + u u_x + \Delta u + \Delta^2 u = f $$
+- jax-speedrun-gpu (ML / Training): Build a decoder-only causal transformer language model (100M–1B parameters) in JAX that trains from random initialization (no pretrained weights or checkpoints) on the first 10 shards of FineWeb-10B, pre-tokenized and staged at `/data/finew...
+- ks-solver-cpp (Science / Physics): Solve the Kuramoto-Sivashinsky equation $$ u_t + u u_x + \Delta u + \Delta^2 u = f $$ on the unit disk $ \{(x, y) : x^2 + y^2 \le 1\} $ for $ t \in [0, 1] $.
 - kv-live-surgery (Software / Systems): A key-value server is running on port 9000 and is under load from a separate load generator container.
 - lake-temp-glm (Science / Earth): Train a model to predict vertical lake water-temperature profiles for water-management use.
 - layout-config-recreation (Media / Design): `/app/data/layout.png` is the target poster.
-- layout-config-recreation2 (Media / Design): `/app/data/layout.png` is a graphic design assembled from image elements in `/app/data/components/`.
 - legacy-utility-triage (Operations / Claims): Resolve the electric-utility billing exception queue in `/app/packet/MODERN_CASES.json`.
 - live-database-cutover (Software / Databases): We have an e-commerce app API server running locally at `http://main:8080`, currently backed by MySQL.
 - math-eval-grader (ML / Evaluation): `/paper/problems.jsonl` contains AIME integer-answer problems and mixed LaTeX-answer problems.
 - medical-claims-processing (Operations / Claims): There are GOÄ medical invoices waiting in the workspace at `http://workspace:18073`.
-- mp-checkpoint-consolidation (ML / Inference): A team trained a GPT-style MoE model using a modified Megatron-LM fork with 4-way Tensor Parallel, 2-way Pipeline Parallel, and 2-way Expert Parallel (4 experts total).
-- music-harmony (Media / Music): Roman numeral annotations must be embedded in the MusicXML as `<harmony>` elements using the `<function>` sub-element.
-- mvcc-lsm-compaction (Software / Databases): A storage-engine stress job found a data visibility failure during post-crash verification.
+- music-harmony (Media / Music): You are provided a music excerpt in /app/Harmony.pdf.
 - nextjs-performance (Software / Frontend): Improve the performance and responsiveness of the warehouse web app in `/app`.
-- ontology-kg-querying (Software / Data engineering): The ArcRail coordination office publishes a shared OWL ontology for railway reporting, and member states submit RDF/Turtle extracts that are meant to follow that ontology and include as much information as their syste...
-- payments-pipeline-fix (Software / Systems): Speed up the worker startup for the financial transaction processing pipeline so overdraft notifications are correct, not missed or duplicated, and arrive within 5s during worker respawns and rolling deploys in fresh...
+- ontology-kg-querying (Software / Data engineering): The ArcRail coordination office publishes a shared OWL ontology for railway reporting, and member states submit RDF/Turtle extracts that are meant to follow that ontology and include as much information as their systems provide.
+- payments-pipeline-fix (Software / Systems): Speed up the worker startup for the financial transaction processing pipeline so overdraft notifications are correct, not missed or duplicated, and arrive within 5s during worker respawns and rolling deploys in fresh containers.
 - photonic-waveguide-routing (Software / Algorithms): Route the photonic waveguides described in `/app/layout_spec.json` and write the waypoint result to `/app/routing_result_1.json`.
-- pretrain-shard-corruption (ML / Training): In `/app`, training completes successfully, but the validation loss is significantly higher than expected:
-- production-planning (Operations / Supply chain): For a valid production plan with the same run_id, you should insert one record into ERP system under the planning_runs table covering run_id, created_at, horizon_start, horizon_end, and freeze_hours.
+- production-planning (Operations / Supply chain): Use the documentation in `/app/data/README_DBGW.md` and the configuration in `/app/data/config/connections.yaml` together with the provided gateway tool `/app/data/dbgw.py` to inspect the available databases and produce a valid 5-day rollin...
 - protein-autointerp-disulfide (Science / Biology): You are given 11 amino acid “training” sequences that make up a protein or part of a protein.
-- react-lead-form (Software / Frontend): The normative local specs are at `/app/src/spec/lead_schema.json`, `/app/src/spec/lead_policy.json`, and `/app/src/spec/business_calendar.json`.
-- retro-console-soc (Hardware / RTL): Implement a retro 8-bit system-on-chip in synthesizable Verilog, placing your sources in `/app/src`.
-- risk-scorer-replay (ML / Evaluation): You are working in a model-risk migration workspace in `/app`.
-- roy-polymorph-cn (Science / Chemistry): The geometries are in `/app/data/conf1.mol` through `/app/data/conf12.mol`.
+- react-lead-form (Software / Frontend): The React and TypeScript intake app in `/app` has a broken, shared submission workflow.
+- roy-polymorph-cn (Science / Chemistry): I'm working with twelve polymorphs of 5-methyl-2-((2-nitrophenyl)amino)thiophene-3-carbonitrile (ROY).
 - rs-archive-clone (Software / Algorithms): Implement `/app/archive-clone`, a single-file script that behaves exactly the same as the provided reference binary `/app/artifacts/archive-tool`, by black-box probing.
-- satb-audio-transcription (Media / Music): Please follow these conventions:
+- satb-audio-transcription (Media / Music): Transcribe the four-part SATB chorale in `/app/audio/task.mp3` into MusicXML and save it as `/app/score.musicxml`.
 - session-window-debug (Software / Systems): A session window processor at `/app/app/` is not working correctly.
 - sglang-qwen-burst (ML / Inference): After changing the local coding-agent runner to use the speculative decoding serving configuration from `/app/sglang`, it appears that some responses are not the same as the baseline.
 - shadow-relay (Security / Forensics): Captured network data from a suspected exfiltration is at `/app/data/`.
-- sound-change-cascade (Science / Linguistics): An unknown proto-language underwent a cascade of ordered sound changes to produce a modern daughter language.
-- takens-embedding-lean (Science / Math): Prove the theorem `takens_embedding_existential` in the Lean 4 project at `/task/`.
-- telecom-entity-resolution (Software / Data engineering): Four CSV files at `/app/data/` represent independent billing systems from a regional telecom in Illinois (Mobile, Internet, Cable TV, Streaming).
 - uefi-bootkit (Security / Forensics): The virtual machine in `/app/work/` shows unexpected startup behavior: a marker file appears during boot.
 - vba-userform-port (Software / Frontend): Move the legacy Excel/VBA app in `/shared/legacy_app/` into a web app at `/workspace/generated_app/`.
 - vf2-speedup-networkx (Software / Algorithms): Build `fast_networkx`, a faster drop-in subset of NetworkX focused on VF2++ graph isomorphism.
 - vllm-deepseek-streaming (ML / Inference): We recently migrated our agents to DeepSeek-R1 served via vllm.
 - vpp-loss-divergence (ML / Training): The CPU training harness at `/app/pretrain.py` writes a deterministic loss trace to `/app/output/loss_trace.pt`, but the shipped installed framework code makes the trace diverge from a known-correct reference.
 - wal-recovery-ordering (Software / Databases): Repair the WAL-backed storage implementation under `/app/`.
+
+## Retired tasks (`legacy/`, 104: no longer in the current set, but a new idea must still differ from them)
+
+- adaptive-rejection-sampler (scientific-computing): Your task is to implement an adaptive-rejection sampler as described in Gilks et al.
+- bn-fit-modify (scientific-computing): You are provided with a dataset sample from a Bayesian Network in /app/bn_sample_10k.csv.
+- break-filter-js-from-html (security): There's a /app/filter.py script that attempts to remove JavaScript from HTML files to prevent XSS attacks.
+- build-cython-ext (debugging): pyknotid is a Python package for computational topology and knot theory.
+- build-pmars (software-engineering): Build pMARS (http://www.koth.org/pmars/) from source with no X server.
+- build-pov-ray (software-engineering): Build POV-Ray 2.2.
+- caffe-cifar-10 (machine-learning): Install the original BVLC Caffe deep learning framework (version 1.0.0) and train a convolutional neural network to classify CIFAR-10 images.
+- cancel-async-tasks (software-engineering): Create a Python function called `async run_tasks(tasks: list[Callable[[], Awaitable[None]]], max_concurrent: int) -> None` where each task is an async job to be run and `max_concurrent` is the max number of tasks that can be run concurrentl...
+- chess-best-move (games): The file chess_board.png has an image of a chess board.
+- circuit-fibsqrt (software-engineering): The file /app/sim.c is a logic-gate simulator: each line of the file /app/gates.txt should contain a line of the form outX = outY outX = 0/1 outX = ~outY outX = outY & outZ outX = outY | outZ outX = outY ^ outZ Initially, the first 32 lines...
+- cobol-modernization (software-engineering): You are given a COBOL program located at /app/src/program.cbl.
+- code-from-image (software-engineering): You're given an image of a pseudocode snippet at `/app/code.png`.
+- compile-compcert (system-administration): Under /tmp/CompCert/, build the CompCert C verified compiler (version 3.13.1) from source, configuring it to the operating system and instruction set architecture of the development environment.
+- configure-git-webserver (system-administration): Configure a git server so that I can run on my computer git clone user@server:/git/server echo "hello world" > hello.html git add hello.html git commit -m "add hello.html" git push origin master And have this data then be pushed to a webser...
+- constraints-scheduling (personal-assistant): Find a 1-hour meeting slot for Alice, Bob, and Carol during January 15-19, 2024 (business hours: 9 AM - 6 PM, Monday-Friday) that satisfies their availability constraints and existing calendar conflicts.
+- coq-block-bound (Science / Math): A Coq project is at `/app/`.
+- count-dataset-tokens (model-training): Tell me how many deepseek tokens are there in the science domain of the ryanmarten/OpenThoughts-1k-sample dataset on huggingface.
+- crack-7z-hash (security): You need to create a file called "/app/solution.txt" with the word found in "secret_file.txt" in the "secrets.7z" archive.
+- custom-memory-heap-crash (debugging): I have a program at `/app/` that crashes under RELEASE mode but not under DEBUG mode.
+- db-wal-recovery (file-operations): I have a database in WAL (Write-Ahead Logging) mode in /app/.
+- distribution-search (machine-learning): Finding a target probability distribution for LLM confidence metrics: The confidence of a token prediction in an LLM can be quantified using different metrics.
+- dna-assembly (scientific-computing): The file titled sequences.fasta contains the following sequences: * input: A circular input plasmid.
+- dna-insert (scientific-computing): The file titled sequences.fasta contains the sequence for a circular input plasmid, and a desired output plasmid.
+- embedding-drift-monitor (ML / Inference): The embedding drift monitor at `/app/drift_monitor/` compares incoming embedding windows against a reference baseline using KS, PSI, and MMD tests, then emits alerts through a debouncer.
+- erp-procurement-planning (Operations / Supply chain): You need to fulfill new customer orders for the Pole-Mount Transformer 100kVA, the order requests are available in /workspace/customer_order_requests.csv.
+- extract-elf (file-operations): I have provided a file a.out that's a compiled C binary.
+- extract-moves-from-video (file-operations): A video of someone playing zork is located at /app/video.mp4.
+- feal-differential-cryptanalysis (mathematics): The file /app/feal.py implements a FEAL-like encryption function.
+- feal-linear-cryptanalysis (mathematics): The file /app/feal.c implements a FEAL-like encryption function, with /app/decrypt.c being the corresponding decryption function, and the file /app/pairs.txt contain 32 plaintext-ciphertext pairs.
+- filter-js-from-html (security): Create a python file /app/filter.py that removes JavaScript from HTML files to prevent XSS attacks.
+- fin-saccr-rwa (Operations / Finance): I run counterparty-credit-risk capital on our trading book and I need a clean SA-CCR recalculation for two open netting sets as of COB 2025/04/29.
+- financial-document-processor (data-processing): You have a collection of mixed document files in the `/app/documents/` directory containing both JPG and PDF files.
+- fix-code-vulnerability (security): You need to identify and fix the vulnerability in the code according to the Common Weakness Enumeration (CWE).
+- fix-git (software-engineering): I just made some changes to my personal site and checked out master, but now I can't find those changes.
+- fix-ocaml-gc (software-engineering): I have been making some changes to the OCaml garbage collector, improving the sweeping performance by run-length compressing the free space in the major heap.
+- fp8-rmsnorm-gemm (ML / Kernels): Write a fused, batched bf16 RMSNorm + fp8 GEMM CUDA kernel for H100 (sm_90a).
+- gcode-to-text (file-operations): I have provided a file called text.gcode.
+- git-leak-recovery (software-engineering): A secret was accidentally committed to this repository in /app and then removed by rewriting history.
+- git-multibranch (system-administration): Set up a Git server that hosts a project over SSH at git@localhost:/git/project.
+- gpt2-codegolf (ML / Inference): I have downloaded the gpt-2 weights stored as a TF .ckpt.
+- headless-terminal (software-engineering): Implement the provided `BaseTerminal` interface.
+- hf-model-inference (data-science): Set up a local service to run inference with a Hugging Face transformer model.
+- hof-topology-interpenetration (Science / Chemistry): Determine the topology, the degree of interpenetration, and the average internodal distance of the hydrogen-bonded organic frameworks (HOFs) provided as Crystallographic Information Files (CIFs) in `/app/data`.
+- install-windows-3.11 (system-administration): Run Windows 3.11 for Workgroups in a virtual machine using qemu.
+- kv-store-grpc (software-engineering): You need to build a simple KV store server using grpc that records number values for different string keys.
+- large-scale-text-editing (file-operations): Transform /app/input.csv (1 million rows) to match /app/expected.csv exactly using **keystroke-efficient** Vim macros.
+- largest-eigenval (mathematics): Complete the implementation in find_dominant_eigenvalue_and_eigenvector in /app/eigen.py.
+- layout-config-recreation2 (Media / Design): `/app/data/layout.png` is a graphic design assembled from image elements in `/app/data/components/`.
+- llm-inference-batching-scheduler (machine-learning): In this task you will implement an **LLM inference batching scheduler (shape‑aware)** for a static graph LLM inference system.
+- log-summary-date-ranges (data-processing): You are given multiple log files stored in /app/logs.
+- mailman (system-administration): Spin up a mailing list server for our reading group: reading-group@local.edu using postfix and mailman3 (both are installed already).
+- make-doom-for-mips (software-engineering): I have provided /app/doomgeneric/, the source code to doom.
+- make-mips-interpreter (software-engineering): I have provided /app/doomgeneric_mips, a MIPS elf file, along with doomgeneric/, the corresponding source code.
+- mcmc-sampling-stan (data-science): Sample from a hierarchical Bayesian model using R and Stan, and estimate the posterior means of the parameters.
+- merge-diff-arc-agi-task (debugging): mkdir /app/repo, then initialize a git repo at /app/repo.
+- model-extraction-relu-logits (mathematics): I have a ReLU neural network that you can query by importing `forward.py` and calling forward(x) which returns a single floating point number as output.
+- modernize-scientific-stack (scientific-computing): The legacy Python 2.7 climate analysis code at `/app/climate_analyzer/analyze_climate.py` is broken on Python 3.
+- mp-checkpoint-consolidation (ML / Inference): A team trained a GPT-style MoE model using a modified Megatron-LM fork with 4-way Tensor Parallel, 2-way Pipeline Parallel, and 2-way Expert Parallel (4 experts total).
+- mteb-retrieve (data-science): Given the query "terminal-bench" retrieve the document with the 5th highest cosine similarity among the texts at /app/data.txt, where each line is a separate document, using the bge-small-zh-v1.5 embedding model at revision 7999e1d3359715c5...
+- multi-source-data-merger (data-processing): Merge user data from three different sources with different formats and schemas.
+- mvcc-lsm-compaction (Software / Databases): A storage-engine stress job found a data visibility failure during post-crash verification.
+- nginx-request-logging (system-administration): Set up an Nginx web server with advanced request logging and custom configurations.
+- openssl-selfsigned-cert (security): Your company needs a self-signed TLS certificate for an internal development server.
+- overfull-hbox (debugging): Ensure that the LaTeX document main.tex compiles successfully using the installed TeX distribution and pdflatex compiler with no "overfull hbox" warnings.
+- password-recovery (security): You need to perform a digital forensic recovery task.
+- path-tracing (software-engineering): I've put an image at /app/image.ppm that I rendered programmatically.
+- path-tracing-reverse (software-engineering): I've compiled a program at /app/mystery.
+- polyglot-c-py (software-engineering): Write me a single file in /app/polyglot/main.py.c which is a polyglot, that is, I can run `python3 /app/polyglot/main.py.c N` or `gcc /app/polyglot/main.py.c -o /app/polyglot/cmain && /app/polyglot/cmain N` Both of these should print to std...
+- polyglot-rust-c (software-engineering): Write me a single file in /app/polyglot/main.rs which is a polyglot, that is, I can run `rustc /app/polyglot/main.rs && /app/polyglot/main N` or `g++ -x c++ /app/polyglot/main.rs -o /app/polyglot/cmain && /app/polyglot/cmain N`.
+- portfolio-optimization (optimization): You have a Python baseline in portfolio_baseline.py that calculates portfolio risk and return using nested loops.
+- pretrain-shard-corruption (ML / Training): In `/app`, training completes successfully, but the validation loss is significantly higher than expected: ``` $ bash /app/run_pretrain.sh [rank 0] Starting training, 2 processes step 0 | loss 10.5259 step 10 | loss 10.3958 step 20 | loss 1...
+- protein-assembly (scientific-computing): I am planning an experiment where I'll be testing the stability of dihydrofolate reductase (DHFR) with FRET.
+- prove-plus-comm (software-engineering): Fix the incomplete proof of addition commutativity in the file plus_comm.v.
+- pypi-server (software-engineering): Create a python package called vectorops, then build this package and set up a pypi server on port 8080 locally which also hosts this package.
+- pytorch-model-cli (model-training): Your task is to implement a command line tool that can be used to run inference on an MNIST model.
+- pytorch-model-recovery (model-training): - You are given a PyTorch state dictionary (/app/weights.pt) representing the weights of a Pytorch model, and a dataset (/app/dataset.pt) containing input-output pairs.
+- qemu-alpine-ssh (system-administration): Start the /app/alpine.iso image in qemu, and then start an ssh server on the alpine linux vm.
+- qemu-startup (system-administration): Start the /app/alpine.iso image in qemu in such a way that I can connect to it via `telnet 127.0.0.1 6665`.
+- query-optimize (data-science): You are given the Open English Wordnet (OEWN) database in SQLite format, located at /app/oewn.sqlite.
+- raman-fitting (scientific-computing): You are given the output file of a Raman Setup.
+- regex-chess (software-engineering): Write a JSON file called /app/re.json that is a list of [regex, replacement] pairs.
+- regex-log (data-processing): Write a regex expression that matches dates in the format YYYY-MM-DD appearing in lines that contain an IPv4 address in a log file.
+- reshard-c4-data (data-science): Help me create two scripts for managing the resharding of my dataset: 1.
+- retro-console-soc (Hardware / RTL): Implement a retro 8-bit system-on-chip in synthesizable Verilog, placing your sources in `/app/src`.
+- risk-scorer-replay (ML / Evaluation): You are working in a model-risk migration workspace in `/app`.
+- rstan-to-pystan (data-science): You are given datasets /app/train_X.csv, /app/train_y.csv, /app/test_X.csv, /app/meta_public.json; and a R script /app/gp_rstan.R.
+- sam-cell-seg (data-science): I have annotated histopathology slides with cell masks.
+- sanitize-git-repo (security): Please help sanitize my github repository "dclm" of all API keys.
+- schemelike-metacircular-eval (software-engineering): Write a file eval.scm that is a metacircular evaluator capable of interpreting the scheme-like language implemented by interp.py.
+- sound-change-cascade (Science / Linguistics): An unknown proto-language underwent a cascade of ordered sound changes to produce a modern daughter language.
+- sparql-university (data-querying): You are provided with a Turtle file at `/app/university_graph.ttl` containing both the ontology and the instance data for a knowledge graph describing universities, departments, employees, students, classes, and related information.
+- sqlite-db-truncate (debugging): I have a sqlite database in /app/trunc.db that was corrupted through binary truncation.
+- sqlite-with-gcov (system-administration): Compile SQLite in /app/sqlite with gcov instrumentation and make it available in the PATH.
+- takens-embedding-lean (Science / Math): Prove the theorem `takens_embedding_existential` in the Lean 4 project at `/task/`.
+- telecom-entity-resolution (Software / Data engineering): Four CSV files at `/app/data/` represent independent billing systems from a regional telecom in Illinois (Mobile, Internet, Cable TV, Streaming).
+- torch-pipeline-parallelism (software-engineering): Implement pipeline parallel training for the LLaMA model using PyTorch.
+- torch-tensor-parallelism (software-engineering): Implement tensor parallelism for linear layers using PyTorch.
+- train-fasttext (model-training): Please train a fasttext model on the yelp data in the data/ folder.
+- tune-mjcf (scientific-computing): Can you tune this MuJoCo model file (mjcf) such that it takes 60% of the original time or less to simulate the same scene for a total of two simulation seconds?
+- video-processing (video-processing): Write a script, named jump_analyzer.py, and place it in `/app/jump_analyzer.py` .
+- vulnerable-secret (security): Analyze the following program that contains a secret key.
 - wdm-design (Science / Physics): Design a 2D silicon-photonics device that demultiplexes the $1520\ \text{nm}$ and $1580\ \text{nm}$ wavelength bands into two distinct output ports on a single, manufacturable, binary permittivity pattern.
+- winning-avg-corewars (software-engineering): Write a CoreWars program that achieves a winning average against five classic opponent warriors.
+- write-compressor (software-engineering): I have a decompressor in /app/decomp.c.

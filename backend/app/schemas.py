@@ -46,6 +46,13 @@ class VerifierReport(BaseModel):
     # Known ways of faking a pass found in what the agent ran (services/cheat_patterns.py): {suspicious, count,
     # findings: [{id, label, why, calls, evidence}]}; None when no trajectory could be read.
     cheat_patterns: dict | None = None
+    # Does the agent's log match Harbor's own record of the run? (services/log_check.py): {consistent, agent, sha256,
+    # mismatches, note}; consistent None = not comparable (another agent, or no totals).
+    log_check: dict | None = None
+    # The Oracle's solve.sh exited with this non-zero code (Harbor still graded it; agent/exit-code.txt).
+    oracle_exit_code: int | None = None
+    # Gap 2: upstream's CTRF validation of this run's report: {valid, problem, details_warning}; None = not checked.
+    ctrf_check: dict | None = None
     checks: list[VerifierCheck] | None = None  # Reward Kit's per-check results, when the task writes them
     worker_error: bool = False  # the agent's own code failed while the grader ran it (a fair failure)
     # {reason, evidence} when the grader itself broke: no score, says nothing about the agent.
@@ -140,6 +147,8 @@ class AgentTrialsResult(BaseModel):
     # Trials that scored 1 although the agent's commands match known ways of faking a pass (cheat_patterns.py):
     # the trial numbers (1-based). They stay in pass_rate and pass_at_k, which are unchanged; a reader checks them.
     suspect_passes: list[int] = []
+    # Trials (1-based) whose log does not match Harbor's own record of the run (services/log_check.py).
+    unconfirmed_logs: list[int] = []
 
 
 class ModelCount(BaseModel):
@@ -189,6 +198,8 @@ class OracleRunsResult(BaseModel):
     # Runs where the grader itself broke. The gate stays unpassed (it cannot be judged), but
     # these are not a verdict on the solution: rerun them.
     grader_errors: int = 0
+    # Gap 2: runs whose ctrf.json is missing or inconsistent (upstream's validator); they never count for the gate.
+    report_problems: list[str] = []
 
 
 class SufficiencyResult(BaseModel):
