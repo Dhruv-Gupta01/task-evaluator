@@ -1380,6 +1380,11 @@ def run_limits(submission: Submission, schema: SubmissionSchema) -> dict:
         )
     return {
         "harbor_version": harbor["version"],
+        "agent_variant": (
+            "terminus-2-minimal (anthropic/* models only; not stock Terminus-2: shorter prompt, JSON schema on "
+            "each reply, stops at the first model refusal)"
+            if settings.terminus_variant.strip().lower() == "minimal" else "stock Terminus-2"
+        ),
         "image": image,
         "agent_timeout_sec": applied,
         "agent_timeout_source": "AGENT_TIMEOUT_SEC" if settings.agent_timeout_sec else "task.toml",

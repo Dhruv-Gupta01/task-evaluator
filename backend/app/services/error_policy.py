@@ -105,8 +105,13 @@ POLICIES: dict[str, Policy] = {
 }
 
 
+# Types that Harbor does not know but our own agent variant (harbor_agents/terminus_simple.py) raises: a model
+# refusal is not a 0, is not retried and is not graded. Kept apart from POLICIES, which mirrors Harbor exactly.
+PLATFORM_POLICIES: dict[str, Policy] = {"ModelRefusedError": Policy(False, False, False)}
+
+
 def lookup(exception_type: str) -> Policy:
-    return POLICIES.get(exception_type, UNKNOWN)
+    return POLICIES.get(exception_type) or PLATFORM_POLICIES.get(exception_type, UNKNOWN)
 
 
 def from_exception_info(info: dict | None) -> dict | None:

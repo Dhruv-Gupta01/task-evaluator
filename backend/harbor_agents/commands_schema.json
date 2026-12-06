@@ -1,0 +1,20 @@
+{
+  "type": "object",
+  "properties": {
+    "commands": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "keystrokes": {"type": "string"},
+          "duration": {"type": "number"}
+        },
+        "required": ["keystrokes", "duration"],
+        "additionalProperties": false
+      }
+    },
+    "task_complete": {"type": "boolean"}
+  },
+  "required": ["commands", "task_complete"],
+  "additionalProperties": false
+}

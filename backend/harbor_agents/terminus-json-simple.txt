@@ -1,0 +1,14 @@
+Task:
+{instruction}
+
+You are working in a Linux terminal. Reply with a JSON object that holds the next keystrokes to type, like this:
+
+{{"commands": [{{"keystrokes": "ls -la\n", "duration": 0.1}}], "task_complete": false}}
+
+- "keystrokes" is typed into the terminal exactly as written. End each command with "\n". Use "C-c" for Ctrl+C and "C-d" for Ctrl+D.
+- "duration" is how many seconds to wait before the next command: 0.1 for quick commands, longer for builds or tests, never more than 60. To wait longer, send {{"keystrokes": "", "duration": 30}}.
+- "commands" can be empty.
+- Set "task_complete" to true only when the task is finished.
+
+Terminal:
+{terminal_state}

@@ -80,6 +80,11 @@ class Settings(BaseSettings):
     # Oracle/Nop and agent trials run through the Harbor CLI
     # (`uv tool install harbor`).
     harbor_bin: str = "harbor"
+    # "" = stock Terminus-2. "minimal" = harbor_agents/terminus_simple.py TerminusMinimal (the stock prompt without
+    # the analysis/plan fields and with the task first, a JSON schema on each reply, and a stop at the first model
+    # refusal). Needed because Anthropic models refuse stock Terminus-2's prompt (reasoning_extraction, 2026-12-04).
+    # Used only for anthropic/* models; every other model keeps stock Terminus-2.
+    terminus_variant: str = ""
     # Optional separate Harbor binary for `harbor analyze` and `harbor check` only (Failure Analysis,
     # the Cheat Trial's reward-hacking check, Rubric Check). Harbor 0.25.0's analyze/check fail with
     # DownloadVerifierDirError; 0.26.0 fixes it. Empty = use harbor_bin for everything.

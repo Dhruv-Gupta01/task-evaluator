@@ -21,7 +21,7 @@ from pathlib import Path
 import yaml
 
 from app.config import docker_add_host_pairs, get_settings, host_env_for_subprocess
-from app.services import agent_code, cheat_patterns, ctrf_validation, error_policy, log_check, infra_marker_scan, output_scan, refusal_detector, reward_kit_checks, verifier_report, versions, web_use
+from app.services import agent_code, agent_variant, cheat_patterns, ctrf_validation, error_policy, log_check, infra_marker_scan, output_scan, refusal_detector, reward_kit_checks, verifier_report, versions, web_use
 from app.services.llm import pricing
 from app.services.llm.base import Usage
 
@@ -822,6 +822,20 @@ def _parse_trial(
                 f"no valid reward: {no_valid}. This is not an agent failure, so the trial is left out of "
                 "the pass rate and pass@k; rerun it if it should count."
             )
+        if exc.get("exception_type") == agent_variant.REFUSED:
+            # The model provider refused the request (terminus-2-minimal stops at the first refusal and writes
+            # agent/refusal.json). Not a failed attempt: never scored as a 0 and never retried.
+            refusal = {}
+            try:
+                refusal = json.loads(_read_text(trial_dir / "agent" / "refusal.json") or "{}")
+            except json.JSONDecodeError:
+                pass
+            outcome.report["provider_refusal"] = refusal or {"note": "refusal.json missing"}
+            outcome.report["flags"].append(
+                "refused by the model provider (stop_reason refusal, category "
+                f"{(refusal.get('stop_details') or {}).get('category')}, request id {refusal.get('request_id')}); "
+                "the trial is left out of the pass rate."
+            )
         infra = infra_marker_scan.scan_trial_logs(
             f"{exc.get('exception_type', '')} {exc.get('exception_message', '')}\n"
             + _read_text(trial_dir / "trial.log")
@@ -971,11 +985,12 @@ async def run_job(
         else _write_runtime_hosts_overlay(jobs_dir.parent / f"{jobs_dir.name}-runtime-hosts.yaml")
     )
     cli_output_path = jobs_dir / f"{job_name}.out"
+    agent_arg, variant_env, variant_label = agent_variant.resolve(agent, model)
     cmd = [
         settings.harbor_bin,
         "run",
         "--path", str(task_path),
-        "--agent", agent,
+        "--agent", agent_arg,
         "--jobs-dir", str(jobs_dir),
         "--job-name", job_name,
         "--n-attempts", str(n_attempts),
@@ -990,6 +1005,8 @@ async def run_job(
         multiplier = agent_setup_timeout_sec / _HARBOR_DEFAULT_SETUP_TIMEOUT_SEC
         cmd += ["--agent-setup-timeout-multiplier", f"{multiplier:.3f}"]
         setup_multiplier_note = f"(--agent-setup-timeout-multiplier {multiplier:.3f} passed, for {agent_setup_timeout_sec}s of install allowance)"
+    if variant_label:
+        cmd += ["--config", str(agent_variant.write_job_config(jobs_dir.parent / f"{jobs_dir.name}-{job_name}-agent-variant.json"))]
     if hosts_overlay:
         cmd += ["--extra-docker-compose", str(hosts_overlay)]
     if runtime_hosts_overlay:
@@ -1013,7 +1030,9 @@ async def run_job(
         for n in (
             f"(harbor: {_harbor_version()})",
             f"(exact command: {' '.join(cmd)})",
-            f"(agent: {agent}, model: {model or 'n/a'}, options: {agent_kwargs or {}})",
+            f"(agent: {variant_label or agent}, model: {model or 'n/a'}, options: {agent_kwargs or {}})",
+            (f"(agent variant: {variant_label}, not stock Terminus-2: shorter prompt, JSON schema on each reply, "
+             "stops at the first model refusal; results must be labelled as this variant)" if variant_label else ""),
             (
                 f"(agent execution timeout: {settings.agent_timeout_sec}s, applied to task.toml "
                 "as-is -- no multiplier is ever applied to this value)"
@@ -1032,6 +1051,7 @@ async def run_job(
     env = host_env_for_subprocess(
         {
             **_litellm_key_env(),
+            **variant_env,
             "DOCKER_DEFAULT_PLATFORM": settings.docker_platform,
             **(
                 {"REQUEST_TIMEOUT": str(settings.litellm_request_timeout_sec)}
@@ -1280,9 +1300,10 @@ async def run_analyze(
     review). Harbor writes <out_dir>/<job_name>/analysis.json. The evaluator is
     Terminus-2, which runs on the host, so there is nothing to install in the container."""
     out_dir.mkdir(parents=True, exist_ok=True)
+    agent_arg, variant_env, _label = agent_variant.resolve(agent, model)
     cmd = [
         _analyze_bin(), "analyze", str(trial_or_job_dir),
-        "--agent", agent, "--model", model,
+        "--agent", agent_arg, "--model", model,
         "--jobs-dir", str(out_dir), "--job-name", job_name,
         "--n-concurrent", "2", "--quiet",
     ]
@@ -1294,7 +1315,7 @@ async def run_analyze(
         cmd += ["--agent-kwarg", f"{key}={value}"]
     if agent_setup_timeout_sec > 0:
         cmd += ["--config", str(_write_agent_setup_timeout_config(out_dir, job_name, agent_setup_timeout_sec))]
-    env = host_env_for_subprocess({**_litellm_key_env(), "DOCKER_DEFAULT_PLATFORM": settings.docker_platform})
+    env = host_env_for_subprocess({**_litellm_key_env(), **variant_env, "DOCKER_DEFAULT_PLATFORM": settings.docker_platform})
     cli_output_path = out_dir / f"{job_name}.cli.log"
     with open(cli_output_path, "wb") as cli_output:
         try:
@@ -1366,9 +1387,10 @@ async def run_check(
     dependencies) can hit the OS argument-length limit; the error surfaces
     in `error` below. The evaluator is Terminus-2, which runs on the host."""
     out_dir.mkdir(parents=True, exist_ok=True)
+    agent_arg, variant_env, _label = agent_variant.resolve(agent, model)
     cmd = [
         _analyze_bin(), "check", str(task_root),
-        "--agent", agent, "--model", model,
+        "--agent", agent_arg, "--model", model,
         "--jobs-dir", str(out_dir), "--job-name", job_name,
         "--quiet",
     ]
@@ -1379,7 +1401,7 @@ async def run_check(
     if agent_setup_timeout_sec > 0 or agent_timeout_sec > 0:
         cmd += ["--config", str(_write_agent_setup_timeout_config(
             out_dir, job_name, agent_setup_timeout_sec, agent_timeout_sec))]
-    env = host_env_for_subprocess({**_litellm_key_env(), "DOCKER_DEFAULT_PLATFORM": settings.docker_platform})
+    env = host_env_for_subprocess({**_litellm_key_env(), **variant_env, "DOCKER_DEFAULT_PLATFORM": settings.docker_platform})
     cli_output_path = out_dir / f"{job_name}.cli.log"
     with open(cli_output_path, "wb") as cli_output:
         try:
