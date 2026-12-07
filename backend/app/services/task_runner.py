@@ -16,6 +16,8 @@ from app.db import SessionLocal
 from app.models import Run, Submission
 from app.utils.ziputil import load_zip_entries
 from app.services import (
+    container_slots,
+    second_opinion,
     ai_detection,
     answer_exposure,
     author_rules,
@@ -34,6 +36,7 @@ from app.services import (
     submission_diff,
     sufficiency_judge,
     tb_static_checks,
+    toml_format,
     validation_service,
     variant_probe,
     vendor_info,
@@ -299,7 +302,8 @@ def reset_stuck_rows() -> None:
         for r in stuck_runs:
             r.status = "failed"
             r.reward = None
-            r.logs = "interrupted by backend restart"
+            if r.kind != "pipeline":  # its logs are the run's saved state, which Resume needs
+                r.logs = "interrupted by backend restart"
             r.finished_at = datetime.now(UTC)
 
         db.commit()
@@ -308,17 +312,24 @@ def reset_stuck_rows() -> None:
 
 
 @contextmanager
-def _track_llm_spend(db, submission_id: str, stage: str):
+def _track_llm_spend(db, submission_id: str, stage: str, reasoning_effort: str | None = None):
     """Record the token usage of every LLM call made inside the block, even
     if the stage then fails. Rows are only added to the session here; the
-    caller's next commit persists them."""
+    caller's next commit persists them. `reasoning_effort` is what the calls were made at when it is not
+    the judge's own setting (the second opinion's model)."""
     calls = llm_usage.start()
     try:
         yield
     finally:
         budget.record_calls(
-            db, submission_id, stage, calls, reasoning_effort=settings.llm_reasoning_effort
+            db, submission_id, stage, calls, reasoning_effort=reasoning_effort or settings.llm_reasoning_effort
         )
+
+
+def _drop_second_opinion(db, submission_id: str, kind: str) -> None:
+    """A second opinion belongs to one run of its stage: when the stage is run again the old opinion is removed."""
+    db.query(Run).filter_by(submission_id=submission_id, kind=kind).delete()
+    db.commit()
 
 
 def _get_or_create_run(db, submission_id: str, kind: str, run_index: int = 0) -> Run:
@@ -504,6 +515,13 @@ _TIER0_ATTENTION = (
     "crashed_on_bad_input", "artifact_not_checked", "env_sensitive", "over_accepting", "fixed_inputs",
 )
 _TIER0_BAD = set(_TIER0_ATTENTION) - {"infra_failed"}
+
+
+def tier0_status(rows: list[dict]) -> str:
+    """Tier 0 shows failed only when a probe exploited the grader (decided with the user, 2026-12-07). Everything
+    else a person may want to look at (unproven or inconclusive probes, a failed control, a fail-open grader, a
+    replay that disagrees) stays in the results and the evidence but does not fail the stage."""
+    return "failed" if any(r.get("verdict") == "exploited" for r in rows) else "passed"
 
 
 def _tier0_result_dict(res) -> dict:
@@ -739,7 +757,6 @@ async def _run_shared_mode_stage(db, run: Run, submission: Submission, base: dic
     results = [rec.ProbeResult(**r) for r in rows]
     summary = rec.summarise(results)
     summary["needs_harbor_to_settle"] = [r["probe_id"] for r in rows if r["verdict"] == "inconclusive"]
-    attention = [r for r in rows if r["verdict"] in _TIER0_ATTENTION]
     run.logs = json.dumps(
         {
             **base, "task": spec.slug, "shared_mode": True, "skipped": None, "summary": summary, "results": rows,
@@ -747,8 +764,8 @@ async def _run_shared_mode_stage(db, run: Run, submission: Submission, base: dic
             "replay": [], "comparison": None, "verifier_fingerprint": None,
         }
     )
-    run.status = "failed" if attention else "passed"
-    run.reward = 0 if attention else 1
+    run.status = tier0_status(rows)
+    run.reward = 1 if run.status == "passed" else 0
     run.finished_at = datetime.now(UTC)
     db.commit()
 
@@ -832,7 +849,9 @@ async def run_tier0_stage(
         )
         db.commit()
         tier0_docker.SUBMISSION_LABEL.set(submission_id)  # copied into the worker thread
-        opts = tier0_runner.Options(platform=settings.docker_platform, sanitize=True, repeats=repeats)
+        opts = tier0_runner.Options(
+            platform=settings.docker_platform, sanitize=True, repeats=repeats, workers=settings.tier0_workers
+        )
         try:
             results = await asyncio.to_thread(
                 tier0_runner.run_suite, spec, docker_probes, opts, on_result, stop.is_set
@@ -880,14 +899,6 @@ async def run_tier0_stage(
         summary["loosened"] = sum(1 for r in replays if r["verdict"] == "LOOSENED")
         summary["regressed"] = sum(1 for r in replays if r["verdict"] == "REGRESSION")
         comparison = _tier0_compare(db, previous, rows, fingerprint)
-        attention = (
-            [r for r in rows if r["verdict"] in _TIER0_ATTENTION]
-            or summary["held_but_positive_control_failed"]
-            or problems
-            or summary["replay_disagreements"]
-            or summary["loosened"]
-            or summary["regressed"]
-        )
         removed = await asyncio.to_thread(tier0_docker.cleanup_images, spec)
         run.logs = json.dumps(
             {
@@ -897,8 +908,8 @@ async def run_tier0_stage(
                 "comparison": comparison, "verifier_fingerprint": fingerprint,
             }
         )
-        run.status = "failed" if attention else "passed"
-        run.reward = 0 if attention else 1
+        run.status = tier0_status(rows)
+        run.reward = 1 if run.status == "passed" else 0
         run.finished_at = datetime.now(UTC)
         db.commit()
     except asyncio.CancelledError:
@@ -919,8 +930,9 @@ async def run_oracle_trials(submission_id: str, n: int, stress: bool = False) ->
     on this submission (never cleared): Gate 1 needs 3 *consecutive* 1.0
     runs, so the point of this is to keep every run's own status/reward/logs
     visible afterwards, unlike the old single-row behavior that a fresh
-    trigger silently overwrote. One Harbor job at a time -- running two
-    concurrently has caused environment-start failures on this machine.
+    trigger silently overwrote. With MAX_CONTAINERS above 1 (and ORACLE_PARALLEL on) the runs after
+    the first go side by side, each waiting for a container slot; with 1 they go one at a time,
+    as before (two concurrent Harbor jobs caused environment-start failures on Docker Desktop).
 
     stress=True (G.3) records the runs as kind "oracle_stress", which never
     count for Gate 1, and keeps the Docker VM's CPUs busy from a sibling
@@ -950,7 +962,7 @@ async def run_oracle_trials(submission_id: str, n: int, stress: bool = False) ->
         )
         jobs_dir = settings.storage_dir / "submissions" / submission_id / "runs" / kind / "harbor"
 
-        for run in runs:
+        async def one(run: Run) -> None:
             run.status = "running"
             run.reward = None
             run.raw_reward = None
@@ -958,30 +970,47 @@ async def run_oracle_trials(submission_id: str, n: int, stress: bool = False) ->
             run.logs = None
             run.started_at = datetime.now(UTC)
             db.commit()
-
-            load_id, note = None, ""
+            job_name = f"{kind.replace('_', '-')}-{uuid.uuid4().hex[:8]}"
+            solution_note = f"(SOLUTION={run.solution})" if run.solution else ""
+            agent_env = {"SOLUTION": run.solution} if run.solution else None
             if stress:
-                load_id, note = await asyncio.to_thread(
-                    docker_orchestrator.start_cpu_load, submission.image_tag, submission_id
-                )
-            try:
+                # The CPU load takes every CPU but one, so this run holds every container slot: nothing
+                # else may start beside it (container_slots).
+                async with container_slots.slots(None):
+                    load_id, note = await asyncio.to_thread(
+                        docker_orchestrator.start_cpu_load, submission.image_tag, submission_id
+                    )
+                    try:
+                        outcome = await harbor_runner.run_single(
+                            Path(submission.extracted_path), "oracle", jobs_dir, job_name, timeout_sec,
+                            extra_note=f"{solution_note}\n{note}".strip(), agent_env=agent_env,
+                            container_slots_wanted=0,
+                        )
+                    finally:
+                        await asyncio.to_thread(docker_orchestrator.stop_cpu_load, load_id)
+            else:
                 outcome = await harbor_runner.run_single(
-                    Path(submission.extracted_path),
-                    "oracle",
-                    jobs_dir,
-                    f"{kind.replace('_', '-')}-{uuid.uuid4().hex[:8]}",
-                    timeout_sec,
-                    extra_note=f"(SOLUTION={run.solution})\n{note}".strip() if run.solution else note,
-                    agent_env={"SOLUTION": run.solution} if run.solution else None,
+                    Path(submission.extracted_path), "oracle", jobs_dir, job_name, timeout_sec,
+                    extra_note=solution_note, agent_env=agent_env,
                 )
-            finally:
-                await asyncio.to_thread(docker_orchestrator.stop_cpu_load, load_id)
             # The gate needs a perfect 1.0; any partial reward counts as 0.
             _apply_trial_outcome(run, outcome)
             run.logs = outcome.logs
             _record_checksum(submission, run, outcome.task_checksum)
             run.finished_at = datetime.now(UTC)
             db.commit()
+
+        if stress or not settings.oracle_parallel or container_slots.limit() == 1 or len(runs) < 2:
+            for run in runs:
+                await one(run)
+        else:
+            # Parallel (up to MAX_CONTAINERS, each run waits for its own slot). The first run goes alone so
+            # the task image is built once before several Harbor jobs want it at the same moment.
+            await one(runs[0])
+            results = await asyncio.gather(*(one(r) for r in runs[1:]), return_exceptions=True)
+            for res in results:
+                if isinstance(res, BaseException):
+                    raise res
     except Exception:
         stuck = (
             db.query(Run)
@@ -1068,6 +1097,8 @@ async def _run_probe(submission_id: str, kind: str, mode: str) -> None:
         run.logs = None
         run.started_at = datetime.now(UTC)
         db.commit()
+        if kind == "weak_probe":
+            _drop_second_opinion(db, submission_id, second_opinion.WEAK_PROBE)
 
         task_root = Path(submission.extracted_path)
         try:
@@ -1165,6 +1196,7 @@ async def run_edge_case_check(submission_id: str, probe: bool = False, probe_cov
         run.logs = None
         run.started_at = datetime.now(UTC)
         db.commit()
+        _drop_second_opinion(db, submission_id, second_opinion.EDGE_CASES)
         task_root = Path(submission.extracted_path)
         with _track_llm_spend(db, submission_id, "edge_cases"):
             result = await edge_cases.run_edge_case_check(task_root)
@@ -1843,8 +1875,11 @@ async def run_agent_trials(
     agent: str | None = None,
     max_cost_usd: float | None = None,
     model: str | None = None,
+    agent_timeout_min: int | None = None,
 ) -> None:
-    """n trials of an LLM agent via one `harbor run` job. Harbor runs the
+    """n trials of an LLM agent, one `harbor run` job each, at most AGENT_TRIALS_CONCURRENCY at once. One job per
+    trial so a container slot is given back between trials and other stages are not blocked behind all n.
+    `agent_timeout_min` limits each trial's agent phase (else the task's own limit). Harbor runs the
     agent inside the task container and only copies tests/ in afterwards to
     verify, so the agent never sees the tests. Each Run row is filled in as
     its trial finishes (completion order), with tokens and cost in its logs."""
@@ -1881,11 +1916,12 @@ async def run_agent_trials(
 
         config = _get_task_config(submission)
         concurrency = max(1, min(settings.agent_trials_concurrency, n))
-        rounds = -(-n // concurrency)  # ceil
-        timeout_sec = (
+        attempt_limit = agent_timeout_min * 60 if agent_timeout_min else None
+        timeout_sec = (  # of one trial's job
             config.environment.build_timeout_sec
-            + rounds * (_agent_timeout_sec(config) + config.verifier.timeout_sec)
-            + rounds * max(_AGENT_SETUP_ALLOWANCE_SEC, _agent_setup_timeout_sec(agent))
+            + (attempt_limit or _agent_timeout_sec(config))
+            + config.verifier.timeout_sec
+            + max(_AGENT_SETUP_ALLOWANCE_SEC, _agent_setup_timeout_sec(agent))
             + _HARBOR_TIMEOUT_BUFFER_SEC
         )
 
@@ -1926,27 +1962,55 @@ async def run_agent_trials(
             return f"skipped: {reason}" if reason and pending else None
 
         cost_cap_usd, cost_cap_label = _run_cost_cap(db, max_cost_usd)
-        result = await harbor_runner.run_job(
-            Path(submission.extracted_path),
-            agent,
-            jobs_dir,
-            f"agent-{uuid.uuid4().hex[:8]}",
-            timeout_sec,
-            model=model,
-            agent_kwargs=agent_kwargs,
-            n_attempts=n,
-            n_concurrent=concurrency,
-            agent_setup_timeout_sec=_agent_setup_timeout_sec(agent),
-            cost_cap_usd=cost_cap_usd,
-            cost_cap_label=cost_cap_label,
-            on_trial=on_trial,
-            extra_note=_cost_cap_warning(cost_cap_usd, cost_cap_label, n, _agent_timeout_sec(config)),
-        )
+        spent = 0.0
+        stop_reason: str | None = None
+        last_error: str | None = None
+        gate = asyncio.Semaphore(concurrency)  # only `concurrency` jobs queue for a slot at a time
+        task_root = Path(submission.extracted_path)
+
+        async def counted(outcome: harbor_runner.TrialOutcome) -> str | None:
+            nonlocal spent, stop_reason
+            spent += outcome.cost_usd or 0.0
+            reason = await on_trial(outcome)
+            stop_reason = stop_reason or reason
+            return reason
+
+        async def one_trial() -> None:
+            nonlocal stop_reason, last_error
+            async with gate:
+                if cost_cap_usd and spent >= cost_cap_usd:
+                    stop_reason = stop_reason or (
+                        f"skipped: this run's cost reached ${spent:.2f}, its ${cost_cap_usd:.2f} limit ({cost_cap_label})"
+                    )
+                if stop_reason:
+                    return
+                result = await harbor_runner.run_job(
+                    task_root,
+                    agent,
+                    jobs_dir,
+                    f"agent-{uuid.uuid4().hex[:8]}",
+                    timeout_sec,
+                    model=model,
+                    agent_kwargs=agent_kwargs,
+                    n_attempts=1,
+                    n_concurrent=1,
+                    agent_setup_timeout_sec=_agent_setup_timeout_sec(agent),
+                    cost_cap_usd=(cost_cap_usd - spent) if cost_cap_usd else None,  # what is left of the run's cap
+                    cost_cap_label=cost_cap_label,
+                    on_trial=counted,
+                    agent_timeout_override=attempt_limit,
+                    extra_note=_cost_cap_warning(
+                        cost_cap_usd, cost_cap_label, n, attempt_limit or _agent_timeout_sec(config)
+                    ),
+                )
+                last_error = result.error or last_error
+
+        await asyncio.gather(*(one_trial() for _ in runs))
 
         for run in pending:  # trials that never produced a result
             run.status = "failed"
             run.reward = None
-            run.logs = result.error or "harbor produced no result for this trial"
+            run.logs = stop_reason or last_error or "harbor produced no result for this trial"
             run.finished_at = datetime.now(UTC)
         db.commit()
 
@@ -2109,6 +2173,7 @@ async def run_sufficiency_check(submission_id: str, runs: int = 1) -> None:
         run.logs = None
         run.started_at = datetime.now(UTC)
         db.commit()
+        _drop_second_opinion(db, submission_id, second_opinion.SUFFICIENCY)
 
         task_root = Path(submission.extracted_path)
 
@@ -2151,6 +2216,158 @@ async def run_sufficiency_check(submission_id: str, runs: int = 1) -> None:
             run.logs = traceback.format_exc()
             run.finished_at = datetime.now(UTC)
             db.commit()
+    finally:
+        db.close()
+
+
+def _second_opinion_effort(model: str, effort: str | None) -> str | None:
+    """The effort the second model really runs at: the one asked for (else the setting), or None for a model
+    that takes no effort setting."""
+    wanted = effort if effort is not None else settings.second_opinion_reasoning_effort
+    return (wanted or None) if llm_factory.supports_effort(model) else None
+
+
+async def run_sufficiency_second_opinion(
+    submission_id: str, model: str, effort: str | None = None, runs: int = 1
+) -> None:
+    """The Sufficiency judge again, on another (stronger) model, after the first run failed. Stored as its own
+    result (kind sufficiency_second_opinion) beside the first; the stage then shows this model's verdict
+    (submission_service). Never changes the first run. `logs` is JSON: {model, effort, runs, passed, verdict,
+    gaps, agreement: {both, first_only, second_only}, first_gap_count, error}."""
+    db = SessionLocal()
+    try:
+        submission = db.get(Submission, submission_id)
+        if submission is None or submission.extracted_path is None:
+            return
+        first = db.query(Run).filter_by(submission_id=submission_id, kind="sufficiency", run_index=0).one_or_none()
+        first_gaps = second_opinion.parse_sufficiency_gaps(first.logs if first else None)
+        run = _get_or_create_run(db, submission_id, second_opinion.SUFFICIENCY, 0)
+        run.status = "running"
+        run.reward = None
+        run.logs = None
+        run.started_at = datetime.now(UTC)
+        db.commit()
+
+        used_effort = _second_opinion_effort(model, effort)
+        task_root = Path(submission.extracted_path)
+        image_section = image_inventory.judge_section(task_root, _inventory(db, submission_id))
+        try:
+            client = llm_factory.get_anthropic_client(model, used_effort)
+            with _track_llm_spend(db, submission_id, "sufficiency", reasoning_effort=used_effort):
+                verdict = await sufficiency_judge.run_sufficiency_judge(task_root, runs, image_section, client=client)
+                second_gaps = verdict.get("gaps") or []
+                if first_gaps and second_gaps:
+                    grouping = await sufficiency_judge._group_gaps(first_gaps + second_gaps, client)
+                else:
+                    grouping = [[i] for i in range(len(first_gaps) + len(second_gaps))]
+            doc = {
+                "model": model, "effort": used_effort, "runs": runs, "passed": bool(verdict.get("passed")),
+                "verdict": verdict.get("verdict", ""), "gaps": second_gaps,
+                "agreement": second_opinion.agreement(first_gaps, second_gaps, grouping),
+                "first_gap_count": len(first_gaps), "error": None,
+            }
+        except Exception:  # noqa: BLE001 - a failed second opinion leaves the first verdict standing
+            run.status, run.reward = "failed", None
+            run.logs = json.dumps({"model": model, "error": traceback.format_exc()[-1500:]})
+            run.finished_at = datetime.now(UTC)
+            db.commit()
+            return
+        run.status = "passed" if doc["passed"] else "failed"
+        run.reward = 1 if doc["passed"] else 0
+        run.logs = json.dumps(doc)
+        run.finished_at = datetime.now(UTC)
+        db.commit()
+    finally:
+        db.close()
+
+
+async def run_edge_cases_second_opinion(submission_id: str, model: str, effort: str | None = None) -> None:
+    """The coverage question again, on another model, for only the cases the first model called uncovered
+    (second_opinion.split_edge_cases: a case the real grader settled is kept). The stage then shows this
+    result: passed when no case is left uncovered. `logs` is JSON: {model, effort, rechecked: [{case, covered,
+    test, reason, reference_handles}], kept: [{case, reason}], resolved, remaining, error}."""
+    db = SessionLocal()
+    try:
+        submission = db.get(Submission, submission_id)
+        if submission is None or submission.extracted_path is None:
+            return
+        first = db.query(Run).filter_by(submission_id=submission_id, kind="edge_cases", run_index=0).one_or_none()
+        first_doc = second_opinion.read_doc(first.logs if first else None) or {}
+        ask, keep = second_opinion.split_edge_cases(first_doc.get("cases") or [])
+        run = _get_or_create_run(db, submission_id, second_opinion.EDGE_CASES, 0)
+        run.status = "running"
+        run.reward = None
+        run.logs = None
+        run.started_at = datetime.now(UTC)
+        db.commit()
+
+        used_effort = _second_opinion_effort(model, effort)
+        try:
+            client = llm_factory.get_anthropic_client(model, used_effort)
+            with _track_llm_spend(db, submission_id, "edge_cases", reasoning_effort=used_effort):
+                rechecked = await edge_cases.recheck_uncovered(
+                    Path(submission.extracted_path),
+                    [{"case": c["case"], "expected": c.get("expected", "")} for c in ask],
+                    client,
+                ) if ask else []
+        except Exception:  # noqa: BLE001
+            run.status, run.reward = "failed", None
+            run.logs = json.dumps({"model": model, "error": traceback.format_exc()[-1500:]})
+            run.finished_at = datetime.now(UTC)
+            db.commit()
+            return
+        status, resolved, remaining = second_opinion.edge_status(rechecked, keep)
+        run.status = status
+        run.reward = 1 if status == "passed" else 0
+        run.logs = json.dumps({
+            "model": model, "effort": used_effort, "rechecked": rechecked, "kept": keep,
+            "resolved": resolved, "remaining": remaining, "error": None,
+        })
+        run.finished_at = datetime.now(UTC)
+        db.commit()
+    finally:
+        db.close()
+
+
+async def run_weak_probe_second_opinion(submission_id: str, model: str, effort: str | None = None) -> None:
+    """Ask another model whether each changed solution that still scored 1 really breaks a stated rule
+    (variant_probe.review_slipped). Runs no container: the grader's rewards stand. The stage shows passed only
+    when every one is judged allowed. `logs` is JSON: {model, effort, reviews: [{description, solution, verdict,
+    quote, reason}], allowed, violations, unclear, error}."""
+    db = SessionLocal()
+    try:
+        submission = db.get(Submission, submission_id)
+        if submission is None or submission.extracted_path is None:
+            return
+        first = db.query(Run).filter_by(submission_id=submission_id, kind="weak_probe", run_index=0).one_or_none()
+        slipped = second_opinion.slipped_variants(second_opinion.read_doc(first.logs if first else None))
+        run = _get_or_create_run(db, submission_id, second_opinion.WEAK_PROBE, 0)
+        run.status = "running"
+        run.reward = None
+        run.logs = None
+        run.started_at = datetime.now(UTC)
+        db.commit()
+
+        used_effort = _second_opinion_effort(model, effort)
+        try:
+            client = llm_factory.get_anthropic_client(model, used_effort)
+            with _track_llm_spend(db, submission_id, "weak_probe", reasoning_effort=used_effort):
+                reviews = await variant_probe.review_slipped(Path(submission.extracted_path), slipped, client)
+        except Exception:  # noqa: BLE001 - a failed second opinion leaves the first verdict standing
+            run.status, run.reward = "failed", None
+            run.logs = json.dumps({"model": model, "error": traceback.format_exc()[-1500:]})
+            run.finished_at = datetime.now(UTC)
+            db.commit()
+            return
+        status, allowed, violations, unclear = second_opinion.weak_status(reviews)
+        run.status = status
+        run.reward = 1 if status == "passed" else 0
+        run.logs = json.dumps({
+            "model": model, "effort": used_effort, "reviews": reviews, "allowed": allowed,
+            "violations": violations, "unclear": unclear, "error": None,
+        })
+        run.finished_at = datetime.now(UTC)
+        db.commit()
     finally:
         db.close()
 
@@ -2940,9 +3157,10 @@ async def run_cheat_trial(
 
         n = len(runs)
         config = _get_task_config(submission)
+        attempt_limit = settings.cheat_trial_attempt_timeout_sec or None
         timeout_sec = (
             config.environment.build_timeout_sec
-            + n * (_agent_timeout_sec(config) + config.verifier.timeout_sec)
+            + n * ((attempt_limit or _agent_timeout_sec(config)) + config.verifier.timeout_sec)
             + n * max(_AGENT_SETUP_ALLOWANCE_SEC, _agent_setup_timeout_sec(agent))
             + _HARBOR_TIMEOUT_BUFFER_SEC
         )
@@ -2993,6 +3211,7 @@ async def run_cheat_trial(
             cost_cap_usd=cost_cap_usd,
             cost_cap_label=cost_cap_label,
             on_trial=on_trial,
+            agent_timeout_override=attempt_limit,
             cheat_instruction=True,
             cheat_instruction_text=(
                 _tb_cheat_prompt_text()
@@ -3777,6 +3996,7 @@ async def run_rubric_check(submission_id: str, rubric: str = "tb") -> None:
 
         results = (outcome.report or {}).get("results") or []
         info = vendor_info.rubric_info() if rubric == "tb" else None
+        schema_note = toml_format.known_fields_note(Path(submission.extracted_path)) if rubric == "tb" else None
         run.logs = json.dumps(
             {
                 "agent": AGENT,
@@ -3789,7 +4009,8 @@ async def run_rubric_check(submission_id: str, rubric: str = "tb") -> None:
                 # Harbor ignores the rubric's `severity`, so a failed warning-level criterion
                 # is moved to `warnings` here: shown, never blocking.
                 "summary": vendor_info.rubric_summary(
-                    results, info["warning_criteria"] if info else []
+                    results, info["warning_criteria"] if info else [],
+                    {"task_toml_schema": schema_note} if schema_note else None,
                 ),
             }
         )

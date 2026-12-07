@@ -28,6 +28,19 @@ async def submit(key: str, coro: Coroutine[Any, Any, Any]) -> asyncio.Task:
     return task
 
 
+async def cancel(key: str) -> bool:
+    """Cancel the task under `key` and wait for it to end. False when nothing was running."""
+    existing = _tasks.get(key)
+    if existing is None or existing.done():
+        return False
+    existing.cancel()
+    try:
+        await existing
+    except (asyncio.CancelledError, Exception):
+        pass
+    return True
+
+
 def is_running(key: str) -> bool:
     task = _tasks.get(key)
     return task is not None and not task.done()

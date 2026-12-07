@@ -42,7 +42,7 @@ def test_an_unknown_exception_type_gets_harbors_default_and_is_marked_unknown():
 
 
 def test_the_copy_names_the_harbor_version_it_was_taken_from():
-    assert error_policy.HARBOR_VERSION == "0.26.0"
+    assert error_policy.HARBOR_VERSION == "0.28.0"
 
 
 def installed_harbor_table():

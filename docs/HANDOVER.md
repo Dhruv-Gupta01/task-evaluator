@@ -56,7 +56,7 @@ Files: backend/storage/submissions/{id}/ (zip, extracted task, logs, Harbor outp
 - **Data**: one `Submission` row per upload, and one `Run` row per stage result, keyed by
   `(submission, kind, run_index)`. Agent trials and cheat trials get one row per trial.
   `schemas.py` and the types in `src/lib/api.ts` are kept in sync by hand.
-- **Harbor** (`uv tool install harbor==0.26.0`, the tested version) is Terminal-Bench's own test
+- **Harbor** (`uv tool install harbor==0.28.0`, the tested version) is Terminal-Bench's own test
   harness. The platform shells out to `harbor run` for Oracle, Nop and Agent Trials, and to
   `harbor analyze` and `harbor check` for Failure Analysis and Rubric Check.
 - **Vendored upstream code** (`backend/vendor/`): Terminal-Bench's 29 `check-*.sh` scripts, its
@@ -195,7 +195,7 @@ is written on the host (see section 7). [PLATFORM.md section 15](PLATFORM.md#15-
 - **Regrade**: re-scores saved trials with the latest grader (`harbor job regrade`), without a new agent run.
   It lists tests a saved run reported that the regraded run no longer does, and with "Ask a model" (off by
   default, up to 12 judge calls, counted in the budget) labels each changed reward expected, unexpected or unclear.
-- **Harbor 0.26.0** is the tested version everywhere; `GET /versions` warns about any other.
+- **Harbor 0.28.0** is the tested version everywhere (moved from 0.26.0 to 0.27.0 on 2026-12-04 and to 0.28.0 on 2026-12-06, which renamed `harbor run --n-attempts` to `--n-samples`, handled by `harbor_runner._samples_flag`; results matched on Oracle, Nop, regrade and lint); `GET /versions` warns about any other.
 - **Tier logs and cost**: tier logs record the reasoning effort actually sent (none for Haiku 4.5),
   and Haiku 4.5 spend is priced and counted against the budget.
 - **Where the grader runs agent code**: Static Checks see compilers and provers (coqc, lean, g++), commands built
@@ -305,6 +305,8 @@ Restart the backend after changing it. The groups that matter:
 | Agents | `AGENT_MODEL`, `AGENT_REASONING_EFFORT`, `AGENT_TIMEOUT_SEC` | Every run uses Terminus-2. The UI picks the model and reasoning per run; these are the defaults. `AGENT_TIMEOUT_SEC=28800` forces Terminal-Bench's 8-hour timeout on every task. |
 | Harbor and Docker | `HARBOR_BIN`, `HARBOR_NETWORK_MODE`, `DOCKER_PLATFORM`, `DOCKER_ADD_HOSTS` | Tasks run on the public network only: keep `HARBOR_NETWORK_MODE=public`. The platform also removes a task's own `[agent]`/`[verifier]` network setting from its run copy, and the evidence says what the task declared. `AGENT_DISABLE_WEB_SEARCH` (default false) switches off the agents' built-in web tools. |
 | Other tools | `ANALYZE_*`, `CHECK_*`, `CHEAT_TRIAL_TIMEOUT_SEC`, `GPTZERO_API_KEY` | Failure Analysis, Rubric Check, Cheat Trial and AI Detection. |
+| Parallel runs | `MAX_CONTAINERS`, `MIN_FREE_MEMORY_MB`, `CONTAINER_START_GAP_SEC`, `ORACLE_PARALLEL`, `TIER0_WORKERS`, `AGENT_TRIALS_CONCURRENCY`, `HUNG_TRIAL_GRACE_SEC`, `HUNG_TRIAL_BUILD_ALLOWANCE_SEC`, `CHEAT_TRIAL_ATTEMPT_TIMEOUT_SEC` | At most `MAX_CONTAINERS` task containers run at once across the backend (default 1, as before; 3 for a 16 GB, 12-thread Linux machine, with `TIER0_WORKERS=2` and `AGENT_TRIALS_CONCURRENCY=3`). A start waits for 5 GB free (Linux) and 60 s after the previous start. A trial still running well past its limits is stopped and its containers removed. Cheat Trial trials get 30 minutes each. `GET /container-slots` shows the state. Harbor 0.28.0 is the tested version. |
+| Second opinion | `SECOND_OPINION_MODEL`, `SECOND_OPINION_REASONING_EFFORT` | After Instruction Sufficiency or Edge-Case Coverage fails, a button on the card runs it again on this Anthropic model (default Sonnet 5.5, medium). If that model finds nothing the stage shows as passed, with a note saying who cleared it; the first judge's verdict stays on record. For edge cases only the uncovered cases are asked again, and a case the real grader confirmed stays uncovered. The Weak-Answer Probe has the same button: the model says whether each changed copy that still scored 1 really breaks a stated rule, with a quote, and the stage passes only if all are allowed behaviour. Costs credits (about $1 for a Sufficiency run). |
 | Cost | `AGENT_RUN_BUDGET_USD`, `LLM_BUDGET_USD`, `MIN_TRIAL_COST_USD` | See section 5. |
 | Results review | `MIN_TRIALS_FOR_RATE` (5) | Below 5 scored agent trials the page and the evidence give counts and a 95% interval instead of a pass rate. Advisory lines only (`services/result_rules.py`). |
 | Evidence sets | `SECOND_AGENT_MODEL`, `CHEAP_AGENT_MODEL` | Agent Trials card buttons: standard = 3 trials of the model picked on the Agent Trials card, then Failure Analysis, with 3 trials of a second model (its own picker) only when its box is ticked; cheap = 2 trials of the small model (a pass warns 15.36). Trials are appended; they cost credits. |
@@ -338,6 +340,8 @@ image per submission. Clean up with `docker image prune -a` and by deleting old 
 `backend/storage/submissions/`.
 
 ## 6. Day-to-day operation
+
+**Run all checks.** On a submission's page, "Run all" runs everything: checks without a model first, then those with one. It stops at the first red card. Fix or check it, then press Resume, or Continue anyway with your name and reason. Amber means worth reading, not a failure. It keeps running if the page is closed. Hash Proof is off unless ticked.
 
 - **Start**: Docker Desktop, then `docker compose up -d`, then the backend and frontend commands
   in the README. Open `http://localhost:8080`.

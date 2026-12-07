@@ -13,7 +13,8 @@ from app.config import get_settings
 from app.db import get_db
 from app.models import LlmSpend, Run, Submission
 from app.schemas import SubmissionListItem, SubmissionSchema, UploadResponse
-from app.services import ai_audit, budget, cost_tables, evidence_package, generators, redaction, grader_isolation, solution_variants, submission_diff, submission_service, task_runner, verifier_soak, versioning, versions
+from app.services import ai_audit, budget, cost_tables, evidence_package, generators, redaction, grader_isolation, pipeline, second_opinion, solution_variants, submission_diff, submission_service, task_runner, verifier_soak, versioning, versions
+from app.services.llm import pricing as llm_pricing
 from app.workers import task_queue
 
 router = APIRouter()
@@ -102,9 +103,11 @@ async def trigger_oracle(
     sequentially, appended to any earlier runs (every run's own result stays visible). The gate needs every
     solution to score 1 at least 3 times and no run to fail. A task with fewer than two, or with identical
     ones, is refused. stress=true runs them under CPU load (kind "oracle_stress"); those never count."""
-    if n < solution_variants.MIN_RUNS or n > settings.max_agent_trials:
+    # CPU-load runs never count for the gate, so one per solution is allowed; the gate's own runs need MIN_RUNS.
+    min_runs = 1 if stress else solution_variants.MIN_RUNS
+    if n < min_runs or n > settings.max_agent_trials:
         raise HTTPException(
-            status_code=400, detail=f"n must be between {solution_variants.MIN_RUNS} and {settings.max_agent_trials} (runs per solution)"
+            status_code=400, detail=f"n must be between {min_runs} and {settings.max_agent_trials} (runs per solution)"
         )
     submission = _require_built_submission(submission_id, db)
     task_root = Path(submission.extracted_path)
@@ -161,6 +164,7 @@ async def trigger_agent_trials(
     max_cost_usd: float | None = None,
     cost_mode: str = "total",
     model: str | None = None,
+    agent_timeout_min: int | None = None,
     db: Session = Depends(get_db),
 ) -> dict[str, str]:
     """Runs n agent trials. By default they replace any earlier trials;
@@ -256,6 +260,117 @@ async def trigger_sufficiency(
     return {"status": "started"}
 
 
+@router.get("/second-opinion-models")
+def get_second_opinion_models() -> dict:
+    """The model a second opinion uses unless one is picked, its effort, and the models the page offers."""
+    return {
+        "default": settings.second_opinion_model,
+        "reasoning_effort": settings.second_opinion_reasoning_effort,
+        "choices": list(dict.fromkeys([settings.second_opinion_model, *second_opinion.CHOICES])),
+    }
+
+
+def _second_opinion_checks(
+    submission_id: str, stage: str, model: str | None, db: Session
+) -> tuple[str, Run]:
+    """Shared guards: a failed first run, an Anthropic model and key, the budget. Returns (model, first run)."""
+    name, error = second_opinion.valid_model(model or settings.second_opinion_model)
+    if error:
+        raise HTTPException(status_code=400, detail=error)
+    submission = db.get(Submission, submission_id)
+    if submission is None:
+        raise HTTPException(status_code=404, detail="submission not found")
+    if submission.extracted_path is None:
+        raise HTTPException(status_code=400, detail="validate the submission first (files must be extracted)")
+    first = db.query(Run).filter_by(submission_id=submission_id, kind=stage, run_index=0).one_or_none()
+    if first is None or first.status != "failed":
+        raise HTTPException(
+            status_code=400,
+            detail="a second opinion is for a check that failed: run it first, and ask again if it fails",
+        )
+    if not settings.anthropic_api_key:
+        raise HTTPException(status_code=400, detail="the second opinion runs on an Anthropic model: set ANTHROPIC_API_KEY")
+    if llm_pricing.is_priced(name):
+        _raise_if_over_budget(db, budget.exceeded_message(db))
+    return name, first
+
+
+@router.post("/submissions/{submission_id}/sufficiency/second-opinion", status_code=202)
+async def trigger_sufficiency_second_opinion(
+    submission_id: str, model: str | None = None, runs: int = 1, db: Session = Depends(get_db)
+) -> dict[str, str]:
+    """Run Instruction Sufficiency again on another Anthropic model (default SECOND_OPINION_MODEL) after it
+    failed. The second model's verdict decides what the stage shows; the first judge's stays on record. Costs
+    credits, more with `runs` (1 to 3). Asking again replaces the earlier second opinion."""
+    if not 1 <= runs <= 3:
+        raise HTTPException(status_code=400, detail="runs must be 1, 2 or 3")
+    name, _first = _second_opinion_checks(submission_id, "sufficiency", model, db)
+    run = db.query(Run).filter_by(submission_id=submission_id, kind=second_opinion.SUFFICIENCY, run_index=0).one_or_none()
+    if run is None:
+        run = Run(submission_id=submission_id, kind=second_opinion.SUFFICIENCY, run_index=0)
+        db.add(run)
+    run.status, run.reward, run.logs = "pending", None, None
+    db.commit()
+    await task_queue.submit(
+        f"{submission_id}:{second_opinion.SUFFICIENCY}",
+        task_runner.run_sufficiency_second_opinion(submission_id, name, None, runs),
+    )
+    return {"status": "started", "model": name}
+
+
+@router.post("/submissions/{submission_id}/edge-cases/second-opinion", status_code=202)
+async def trigger_edge_cases_second_opinion(
+    submission_id: str, model: str | None = None, db: Session = Depends(get_db)
+) -> dict[str, str]:
+    """Check the cases Edge Case Coverage called uncovered again on another Anthropic model, after it failed.
+    Only those cases are asked again, and a case the real grader already settled (probe) stays uncovered. The
+    second model's verdict decides what the stage shows; the first model's stays on record."""
+    name, first = _second_opinion_checks(submission_id, "edge_cases", model, db)
+    doc = second_opinion.read_doc(first.logs) or {}
+    if doc.get("error") or not doc.get("cases"):
+        raise HTTPException(status_code=400, detail="the first run produced no cases to check again")
+    ask, _keep = second_opinion.split_edge_cases(doc["cases"])
+    if not ask:
+        raise HTTPException(
+            status_code=400,
+            detail="every uncovered case was already confirmed by running the grader, so a model's opinion cannot change it",
+        )
+    run = db.query(Run).filter_by(submission_id=submission_id, kind=second_opinion.EDGE_CASES, run_index=0).one_or_none()
+    if run is None:
+        run = Run(submission_id=submission_id, kind=second_opinion.EDGE_CASES, run_index=0)
+        db.add(run)
+    run.status, run.reward, run.logs = "pending", None, None
+    db.commit()
+    await task_queue.submit(
+        f"{submission_id}:{second_opinion.EDGE_CASES}",
+        task_runner.run_edge_cases_second_opinion(submission_id, name, None),
+    )
+    return {"status": "started", "model": name}
+
+
+@router.post("/submissions/{submission_id}/weak-probe/second-opinion", status_code=202)
+async def trigger_weak_probe_second_opinion(
+    submission_id: str, model: str | None = None, db: Session = Depends(get_db)
+) -> dict[str, str]:
+    """Ask another Anthropic model whether the changed solutions that still scored 1 really break a stated rule,
+    after the weak-answer probe failed. No container runs; the grader's rewards stand. The stage shows passed only
+    when every one is judged allowed behaviour; the probe's own result stays on record."""
+    name, first = _second_opinion_checks(submission_id, "weak_probe", model, db)
+    if not second_opinion.slipped_variants(second_opinion.read_doc(first.logs)):
+        raise HTTPException(status_code=400, detail="no changed solution slipped through, so there is nothing to ask about")
+    run = db.query(Run).filter_by(submission_id=submission_id, kind=second_opinion.WEAK_PROBE, run_index=0).one_or_none()
+    if run is None:
+        run = Run(submission_id=submission_id, kind=second_opinion.WEAK_PROBE, run_index=0)
+        db.add(run)
+    run.status, run.reward, run.logs = "pending", None, None
+    db.commit()
+    await task_queue.submit(
+        f"{submission_id}:{second_opinion.WEAK_PROBE}",
+        task_runner.run_weak_probe_second_opinion(submission_id, name, None),
+    )
+    return {"status": "started", "model": name}
+
+
 @router.post("/submissions/{submission_id}/leakage-scan", status_code=202)
 async def trigger_leakage_scan(submission_id: str, db: Session = Depends(get_db)) -> dict[str, str]:
     submission = db.get(Submission, submission_id)
@@ -347,6 +462,14 @@ def get_budget(db: Session = Depends(get_db)) -> dict[str, float]:
         "spent_usd": round(budget.spent_this_month(db), 4),
         "limit_usd": settings.llm_budget_usd,
     }
+
+
+@router.get("/container-slots")
+def get_container_slots() -> dict:
+    """How many task containers run now, the limit (MAX_CONTAINERS), waiters and free memory."""
+    from app.services import container_slots
+
+    return container_slots.status()
 
 
 @router.get("/versions")
@@ -1206,14 +1329,30 @@ def get_evidence_bundle(submission_id: str, db: Session = Depends(get_db)) -> Re
             "not_run": schema.variant_probe.status == "not-run",
             "report": _json_or_raw(schema.variant_probe.logs),
         },
+        # "Run all checks": what ran, where it stopped, and who chose to continue past a red card and why
+        "pipeline": next((pipeline.read_state(r.logs) for r in submission.runs if r.kind == pipeline.KIND), None),
         "weak_probe": {
             "status": schema.weak_probe.status,
             "not_run": schema.weak_probe.status == "not-run",
+            "first_status": schema.weak_probe.first_status,
+            "decided_by": schema.weak_probe.decided_by,
+            "second_opinion": schema.weak_probe.second_opinion,
             "report": _json_or_raw(schema.weak_probe.logs),
+        },
+        "sufficiency": {
+            "status": schema.sufficiency.status,
+            "not_run": schema.sufficiency.status == "not-run",
+            "first_status": schema.sufficiency.first_status,
+            "decided_by": schema.sufficiency.decided_by,
+            "second_opinion": schema.sufficiency.second_opinion,
+            "report": schema.sufficiency.logs,
         },
         "edge_cases": {
             "status": schema.edge_cases.status,
             "not_run": schema.edge_cases.status == "not-run",
+            "first_status": schema.edge_cases.first_status,
+            "decided_by": schema.edge_cases.decided_by,
+            "second_opinion": schema.edge_cases.second_opinion,
             "report": _json_or_raw(schema.edge_cases.logs),
         },
         "rubric_check": {

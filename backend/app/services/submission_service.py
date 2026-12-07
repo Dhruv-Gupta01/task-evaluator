@@ -8,7 +8,7 @@ from app.config import get_settings
 from sqlalchemy.orm import object_session
 
 from app.models import LlmSpend, Run, Submission
-from app.services import ai_audit, cheat_patterns, cost_tables, ctrf_validation, grader_isolation, image_inventory, network_policy, result_rules, solution_variants, verifier_report, versions, web_use
+from app.services import ai_audit, cheat_patterns, cost_tables, ctrf_validation, grader_isolation, image_inventory, network_policy, result_rules, second_opinion, solution_variants, verifier_report, versions, web_use
 from app.services.harbor_runner import CODEX_BAKE_NOTE_MARKER
 from app.services.task_config import TaskConfig
 from app.services.tier2 import memory as tier2_memory
@@ -443,10 +443,25 @@ def _agent_trials_result(submission: Submission) -> AgentTrialsResult:
     )
 
 
-def _sufficiency_result(run: Run | None) -> SufficiencyResult:
+def _second_view(second: Run | None) -> dict | None:
+    """The stored second opinion as the page shows it: its JSON plus its own run status."""
+    if second is None:
+        return None
+    return {**(second_opinion.read_doc(second.logs) or {}), "status": second.status}
+
+
+def _sufficiency_result(run: Run | None, second: Run | None = None) -> SufficiencyResult:
     if run is None:
         return SufficiencyResult(status="not-run", passed=None, logs=None)
-    return SufficiencyResult(status=run.status, passed=(run.reward == 1) if run.reward is not None else None, logs=run.logs)  # type: ignore[arg-type]
+    passed = (run.reward == 1) if run.reward is not None else None
+    view = _second_view(second)
+    if run.status == "failed" and second_opinion.decides(second):
+        # The second model decides what the stage shows; the first judge's verdict stays in `logs`/`first_status`.
+        return SufficiencyResult(
+            status=second.status, passed=(second.reward == 1), logs=run.logs,  # type: ignore[arg-type]
+            first_status="failed", decided_by=(view or {}).get("model"), second_opinion=view,
+        )
+    return SufficiencyResult(status=run.status, passed=passed, logs=run.logs, second_opinion=view)  # type: ignore[arg-type]
 
 
 def _leakage_scan_result(run: Run | None) -> LeakageScanResult:
@@ -579,22 +594,45 @@ def _variant_probe_result(run: Run | None) -> VariantProbeResult:
     return VariantProbeResult(status=run.status, logs=run.logs)  # type: ignore[arg-type]
 
 
-def _weak_probe_result(run: Run | None) -> WeakProbeResult:
+def _weak_probe_result(run: Run | None, second: Run | None = None) -> WeakProbeResult:
     if run is None:
         return WeakProbeResult(status="not-run", logs=None)
-    return WeakProbeResult(status=run.status, logs=run.logs)  # type: ignore[arg-type]
+    view = _second_view(second)
+    if run.status == "failed" and second_opinion.decides(second):
+        return WeakProbeResult(
+            status=second.status, logs=run.logs, first_status="failed",  # type: ignore[arg-type]
+            decided_by=(view or {}).get("model"), second_opinion=view,
+        )
+    return WeakProbeResult(status=run.status, logs=run.logs, second_opinion=view)  # type: ignore[arg-type]
 
 
-def _edge_cases_result(run: Run | None) -> EdgeCasesResult:
+def _edge_cases_result(run: Run | None, second: Run | None = None) -> EdgeCasesResult:
     if run is None:
         return EdgeCasesResult(status="not-run", logs=None)
-    return EdgeCasesResult(status=run.status, logs=run.logs)  # type: ignore[arg-type]
+    view = _second_view(second)
+    if run.status == "failed" and second_opinion.decides(second):
+        return EdgeCasesResult(
+            status=second.status, logs=run.logs, first_status="failed",  # type: ignore[arg-type]
+            decided_by=(view or {}).get("model"), second_opinion=view,
+        )
+    return EdgeCasesResult(status=run.status, logs=run.logs, second_opinion=view)  # type: ignore[arg-type]
 
 
 def _tier0_result(run: Run | None) -> Tier0Result:
     if run is None:
         return Tier0Result(status="not-run", logs=None)
-    return Tier0Result(status=run.status, logs=run.logs)  # type: ignore[arg-type]
+    status = run.status
+    if status == "failed":
+        # Results stored under the older rule (any item needing a look failed the stage) are shown by today's:
+        # failed only on an exploit. A stage that crashed has no summary and stays failed.
+        try:
+            doc = json.loads(run.logs or "")
+        except ValueError:
+            doc = None
+        if isinstance(doc, dict) and doc.get("summary"):
+            exploited = any(r.get("verdict") == "exploited" for r in doc.get("results") or [])
+            status = "failed" if exploited else "passed"
+    return Tier0Result(status=status, logs=run.logs)  # type: ignore[arg-type]
 
 
 def _tier1_result(run: Run | None) -> Tier1Result:
@@ -771,15 +809,15 @@ def to_schema(submission: Submission) -> SubmissionSchema:
         oracle=_oracle_runs_result(submission),
         nop=_nop_stage_result(nop_run),
         agent_trials=agent_trials,
-        sufficiency=_sufficiency_result(sufficiency_run),
+        sufficiency=_sufficiency_result(sufficiency_run, _get_run(submission, second_opinion.SUFFICIENCY)),
         leakage_scan=_leakage_scan_result(leakage_scan_run),
         review_report=_review_report_result(review_report_run),
         failure_analysis=_failure_analysis_result(_get_run(submission, "failure_analysis")),
         cheat_trial=_cheat_trial_result(submission),
         rubric_check=_rubric_check_result(_get_run(submission, "rubric_check")),
         variant_probe=_variant_probe_result(_get_run(submission, "variant_probe")),
-        weak_probe=_weak_probe_result(_get_run(submission, "weak_probe")),
-        edge_cases=_edge_cases_result(_get_run(submission, "edge_cases")),
+        weak_probe=_weak_probe_result(_get_run(submission, "weak_probe"), _get_run(submission, second_opinion.WEAK_PROBE)),
+        edge_cases=_edge_cases_result(_get_run(submission, "edge_cases"), _get_run(submission, second_opinion.EDGE_CASES)),
         static_checks=_static_checks_result(_get_run(submission, "static_checks")),
         tb_static_checks=_tb_static_checks_result(_get_run(submission, "tb_static_checks")),
         grader_isolation=_grader_isolation_result(submission),
@@ -816,7 +854,7 @@ def to_list_item(submission: Submission) -> SubmissionListItem:
         oracle_status=_oracle_runs_result(submission).status,
         nop_status=_nop_stage_result(nop_run).status,
         agent_status=agent_trials.status,
-        sufficiency_status=(sufficiency_run.status if sufficiency_run else "not-run"),  # type: ignore[arg-type]
+        sufficiency_status=_sufficiency_result(sufficiency_run, _get_run(submission, second_opinion.SUFFICIENCY)).status,
         leakage_scan_status=(leakage_scan_run.status if leakage_scan_run else "not-run"),  # type: ignore[arg-type]
         review_report_status=(review_report_run.status if review_report_run else "not-run"),  # type: ignore[arg-type]
     )
@@ -1546,7 +1584,14 @@ def build_summary_markdown(
         *([f"  - Under CPU load: {schema.oracle.stress_note}"] if schema.oracle.stress_note else []),
         f"- Nop: {_fmt_status(schema.nop.status)}"
         + (f" (reward={schema.nop.reward})" if schema.nop.reward is not None else ""),
-        f"- Sufficiency: {_fmt_status(schema.sufficiency.status)}",
+        f"- Sufficiency: {_fmt_status(schema.sufficiency.status)}"
+        + (
+            f" (the first judge failed it; cleared by a second opinion from {schema.sufficiency.decided_by})"
+            if schema.sufficiency.decided_by and schema.sufficiency.status == "passed"
+            else f" (the first judge failed it; a second opinion from {schema.sufficiency.decided_by} confirmed it)"
+            if schema.sufficiency.decided_by
+            else ""
+        ),
         "",
         "## Agent Trials",
         f"- N: {schema.agent_trials.n}",

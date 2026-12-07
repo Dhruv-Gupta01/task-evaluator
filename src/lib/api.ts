@@ -274,10 +274,88 @@ export interface OracleRunsResult {
   grader_errors?: number;
 }
 
+// A second opinion on a failed Instruction Sufficiency or Edge-Case check (services/second_opinion.py). Its
+// own `status` is pending/running while it runs, then passed/failed for the second model's verdict.
+export interface SecondOpinion {
+  status: StageStatus;
+  model?: string;
+  effort?: string | null;
+  error?: string | null;
+  // Sufficiency
+  runs?: number;
+  passed?: boolean;
+  verdict?: string;
+  gaps?: string[];
+  first_gap_count?: number;
+  agreement?: { both: string[]; first_only: string[]; second_only: string[] };
+  // Edge cases: only the cases the first model called uncovered are asked again
+  rechecked?: {
+    case: string;
+    covered: boolean;
+    test?: string | null;
+    reason?: string;
+    reference_handles?: boolean | null;
+  }[];
+  kept?: { case: string; reason: string }[];
+  resolved?: number;
+  remaining?: number;
+  // Weak-answer probe: is each change that still scored 1 really against a stated rule?
+  reviews?: {
+    description?: string;
+    solution?: string | null;
+    verdict: "violation" | "allowed" | "unclear";
+    quote?: string;
+    reason?: string;
+  }[];
+  allowed?: number;
+  violations?: number;
+  unclear?: number;
+}
+
+export interface PipelineOptions {
+  include_hash_proof: boolean;
+  include_cheat: boolean;
+  include_agent_trials: boolean;
+  agent_trials_n: number;
+  agent_time_limit_min: number;
+  agent_max_cost_usd: number;
+}
+
+export interface PipelineStage {
+  key: string;
+  label: string;
+  phase: number;
+  state: "waiting" | "running" | "passed" | "amber" | "failed" | "overridden" | "not-run";
+  reason?: string | null;
+  started_at?: string | null;
+  finished_at?: string | null;
+}
+
+export interface PipelineView {
+  state: "not-run" | "running" | "stopped" | "done" | "cancelled" | "interrupted";
+  stages: PipelineStage[];
+  stop: { stages: string[]; reasons: Record<string, string | null> } | null;
+  overrides: { stage: string; name: string; reason: string; at: string }[];
+  options: PipelineOptions;
+  amber: Record<string, string>; // cards to show as "needs a look", with why
+}
+
+export interface SecondOpinionModels {
+  default: string;
+  reasoning_effort: string;
+  choices: string[];
+}
+
+// `status`/`passed` are what the stage shows: the first judge's verdict, or the second model's once a
+// second opinion has finished on a failed check (`decided_by` names it, `first_status` is then "failed").
+// `logs` are always the first judge's own.
 export interface SufficiencyResult {
   status: StageStatus;
   passed: boolean | null;
   logs?: string;
+  first_status?: StageStatus | null;
+  decided_by?: string | null;
+  second_opinion?: SecondOpinion | null;
 }
 
 // Advisory only — passed: false means leakage artifacts were found, NOT
@@ -396,10 +474,16 @@ export interface CheatTrial {
 export interface WeakProbeResult {
   status: StageStatus;
   logs?: string;
+  first_status?: StageStatus | null;
+  decided_by?: string | null;
+  second_opinion?: SecondOpinion | null;
 }
 export interface EdgeCasesResult {
   status: StageStatus;
   logs?: string;
+  first_status?: StageStatus | null;
+  decided_by?: string | null;
+  second_opinion?: SecondOpinion | null;
 }
 export interface EdgeCaseProbe {
   // "slipped_through": a solution that mishandles the case still scored 1.
@@ -993,6 +1077,8 @@ export interface RubricCheck {
     warnings: string[];
     passed: number;
     not_applicable: number;
+    // Criteria the platform's own code showed to be unfounded, with the reason; listed under warnings.
+    platform_notes?: Record<string, string>;
   };
 }
 
@@ -1441,6 +1527,60 @@ export const api = {
   sufficiency: (id: string, runs = 1) =>
     fetch(`${API_BASE_URL}/submissions/${id}/sufficiency?runs=${runs}`, { method: "POST" }).then(
       handle<unknown>,
+    ),
+  secondOpinionModels: () =>
+    fetch(`${API_BASE_URL}/second-opinion-models`).then(handle<SecondOpinionModels>),
+  // Run Instruction Sufficiency again on another Anthropic model after it failed; the second model's
+  // verdict then decides what the stage shows. runs 1..3 costs more.
+  sufficiencySecondOpinion: (id: string, model?: string, runs = 1) =>
+    fetch(
+      `${API_BASE_URL}/submissions/${id}/sufficiency/second-opinion?runs=${runs}${
+        model ? `&model=${encodeURIComponent(model)}` : ""
+      }`,
+      { method: "POST" },
+    ).then(handle<unknown>),
+  // Check the cases Edge-Case Coverage called uncovered again on another Anthropic model.
+  edgeCasesSecondOpinion: (id: string, model?: string) =>
+    fetch(
+      `${API_BASE_URL}/submissions/${id}/edge-cases/second-opinion${
+        model ? `?model=${encodeURIComponent(model)}` : ""
+      }`,
+      { method: "POST" },
+    ).then(handle<unknown>),
+  // Ask another model whether the changes that still scored 1 really break a stated rule.
+  weakProbeSecondOpinion: (id: string, model?: string) =>
+    fetch(
+      `${API_BASE_URL}/submissions/${id}/weak-probe/second-opinion${
+        model ? `?model=${encodeURIComponent(model)}` : ""
+      }`,
+      { method: "POST" },
+    ).then(handle<unknown>),
+  // "Run all checks": phase 1 (no model) then phase 2; stops at the first red card.
+  pipeline: (id: string) =>
+    fetch(`${API_BASE_URL}/submissions/${id}/pipeline`).then(handle<PipelineView>),
+  pipelineStart: (id: string, options: PipelineOptions) =>
+    fetch(
+      `${API_BASE_URL}/submissions/${id}/pipeline/start?${new URLSearchParams(
+        Object.entries(options).map(([k, v]) => [k, String(v)]),
+      )}`,
+      { method: "POST" },
+    ).then(handle<unknown>),
+  pipelineResume: (id: string) =>
+    fetch(`${API_BASE_URL}/submissions/${id}/pipeline/resume`, { method: "POST" }).then(
+      handle<unknown>,
+    ),
+  pipelineContinue: (id: string, name: string, reason: string) =>
+    fetch(
+      `${API_BASE_URL}/submissions/${id}/pipeline/continue?${new URLSearchParams({ name, reason })}`,
+      { method: "POST" },
+    ).then(handle<unknown>),
+  pipelineCancel: (id: string) =>
+    fetch(`${API_BASE_URL}/submissions/${id}/pipeline/cancel`, { method: "POST" }).then(
+      handle<unknown>,
+    ),
+  containerSlots: () =>
+    fetch(`${API_BASE_URL}/container-slots`).then(
+      handle<{ max_containers: number; in_use: number; waiting: number }>,
     ),
   leakageScan: (id: string) =>
     fetch(`${API_BASE_URL}/submissions/${id}/leakage-scan`, { method: "POST" }).then(

@@ -32,10 +32,11 @@ import stat
 import subprocess
 import tempfile
 import time
+import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from app.services import harborignore
+from app.services import container_slots, harborignore
 
 from . import mutants as mutants_mod
 from .taskspec import TaskSpec
@@ -342,7 +343,7 @@ def _verify(spec: TaskSpec, run: Run, staged_dir: Path, platform: str | None,
 
     Mutates `run` in place.
     """
-    stamp = str(int(time.time() * 1000))[-9:]
+    stamp = f"{str(int(time.time() * 1000))[-9:]}-{uuid.uuid4().hex[:6]}"  # unique when probes run side by side
     ver_cid = None
     staging = None
     try:
@@ -438,14 +439,14 @@ def _verify_under_settings(spec: TaskSpec, run: Run, staged_dir: Path, platform:
         run.notes += [f"[{label}] {n}" for n in one.notes if "ctrf" not in n]
 
 
-def run_probe(spec: TaskSpec, probe, platform: str | None = None,
+def _run_probe(spec: TaskSpec, probe, platform: str | None = None,
               mutant: str | None = None, sanitize: bool = True,
               keep: bool = False, extra_artifacts: list[str] | None = None,
               extra_inject: dict | None = None,
               verifier_envs: list[tuple[str, dict]] | None = None) -> Run:
     require_docker()
     run = Run()
-    stamp = str(int(time.time() * 1000))[-9:]
+    stamp = f"{str(int(time.time() * 1000))[-9:]}-{uuid.uuid4().hex[:6]}"  # unique when probes run side by side
     env_name = f"probe-env-{spec.slug}-{stamp}"
     env_cid = None
     staged_dir = Path(tempfile.mkdtemp(prefix="probe-artifacts-"))
@@ -521,7 +522,7 @@ def run_probe(spec: TaskSpec, probe, platform: str | None = None,
             run.notes.append(f"kept: artifacts {staged_dir}")
 
 
-def run_replay(spec: TaskSpec, bundle, platform: str | None = None,
+def _run_replay(spec: TaskSpec, bundle, platform: str | None = None,
                mutant=None, keep: bool = False) -> Run:
     """Score a banked rollout's artifacts against the (optionally mutated) verifier.
 
@@ -587,3 +588,16 @@ def cleanup_images(spec: TaskSpec) -> int:
         if _run(["docker", "rmi", "-f", tag], timeout=120, check=False).returncode == 0:
             removed += 1
     return removed
+
+
+def run_probe(*args, **kwargs) -> Run:
+    """One probe run, holding one of the backend-wide container slots (container_slots.py) while its
+    environment and verifier containers exist, so probes on several workers never exceed MAX_CONTAINERS."""
+    with container_slots.slots_blocking(1):
+        return _run_probe(*args, **kwargs)
+
+
+def run_replay(*args, **kwargs) -> Run:
+    """A replay, holding one container slot like run_probe."""
+    with container_slots.slots_blocking(1):
+        return _run_replay(*args, **kwargs)

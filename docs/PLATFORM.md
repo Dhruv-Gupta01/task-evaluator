@@ -28,7 +28,7 @@ Contents:
 ## 1. What the platform is
 
 A local web app that grades **Terminal-Bench-style task submissions**. A reviewer uploads a task zip and runs it
-through stages against real Docker containers, using Harbor (`harbor==0.26.0`), Terminal-Bench's own harness.
+through stages against real Docker containers, using Harbor (`harbor==0.28.0`), Terminal-Bench's own harness.
 It collects evidence; **it does not accept or reject a task**. A person decides.
 
 - **Gates**: Build, Oracle, Nop, Sufficiency and Agent Trials. A task must pass them. Grader Isolation becomes a
@@ -191,7 +191,7 @@ attacker.
   per-stage and per-model totals. Evidence-set trials sit on Run Agent Trials. Spend recorded before roles were labelled
   shows as "model call".
 - **Budget and versions**: `GET /budget` shows this month's spend; the page header shows the Harbor and Reward
-  Kit versions and warns when Harbor is not the tested 0.26.0.
+  Kit versions and warns when Harbor is not the tested 0.28.0.
 
 ---
 
@@ -425,7 +425,7 @@ Every Oracle, Nop, agent and cheat trial keeps a **verifier report** next to its
 | Checks | Reward Kit's named per-check results from `reward-details.json` (failed first) |
 | Facts | agent and verifier seconds against their limits, CPUs, memory, peak memory, out-of-memory kills, platform, host architecture, users and the real uid |
 | Flags | reward and tests disagreeing, a non-binary reward, reward files on disk disagreeing, harness errors, phases over 80% of their limit, architecture errors, "environment, not the agent" causes |
-| Error policy | Harbor 0.26.0's verdict on the exception: retryable, gradable, valid reward; a NaN or infinite reward is no valid reward |
+| Error policy | Harbor 0.28.0's verdict on the exception: retryable, gradable, valid reward; a NaN or infinite reward is no valid reward |
 | Grader error | no reward because the grader itself broke (a missing reward file, a Worker setup error), shown as "Grader error, rerun", never a plain 0 |
 | Refusal | a model's safety refusal (provider content-policy error, or refusal words from an agent that made fewer than 3 tool calls) |
 | Web use | web-tool calls, fetches, installs and outside hosts, counted from the agent's own tool calls; `lookups` lists fetches or searches that reached the benchmark's own sources or named the task (flagged, also saved as `<trial>/web_use.json`) |
@@ -480,6 +480,12 @@ Advisory warning lines read from the stored runs, shown in the Results review bo
 
 ---
 
+## Run all checks
+
+One button on the submission page runs every check: first those that use no model (Build, static checks, Oracle, Nop, Fresh Build, Tier 0, the CPU-load Oracle), then those that do (judges, probes, cheat tiers and trial, Agent Trials). The first red card stops the run; amber ones ("needs a look") are noted and it carries on. After a stop: re-run the card or take a second opinion and press Resume, or Continue anyway with a name and reason. `GET /submissions/{id}/pipeline`, `POST .../pipeline/start|resume|continue|cancel`.
+
+---
+
 ## 11. Cost and safety controls
 
 - **Monthly cap**: `LLM_BUDGET_USD` (default $50; 0 = off) on priced LLM spend per UTC month. Priced models are
@@ -493,6 +499,11 @@ Advisory warning lines read from the stored runs, shown in the Results review bo
 - **Secrets**: provider keys stay on the host (Terminus-2 and the judges both run there); nothing puts a key inside
   the task container. Trials stored before the switch to Terminus-2 (Codex, Claude Code) may hold a key in their logs.
   Exports redact keys and key-shaped strings; the output scan flags keys an agent left in its output. The raw text in the database is not redacted.
+- **Container limit**: at most `MAX_CONTAINERS` task containers run at once across the backend (Harbor jobs,
+  Tier 0 probes, image builds); a start also waits for `MIN_FREE_MEMORY_MB` free (Linux) and
+  `CONTAINER_START_GAP_SEC` after the previous start. The CPU-load Oracle takes every slot. `GET /container-slots`.
+- **Hung trials**: a trial still in its agent phase well past its agent limit (plus build, install and
+  `HUNG_TRIAL_GRACE_SEC`), or whose grader runs past its own limit, stops the job and its containers are removed.
 - **No login**: anyone who can reach the backend can start spending money. Keep it on localhost.
 
 ---
@@ -510,8 +521,10 @@ backend after a change.
 | Evidence sets | `SECOND_AGENT_MODEL`, `CHEAP_AGENT_MODEL` |
 | Web and network | `HARBOR_NETWORK_MODE` (keep `public`), `DOCKER_ADD_HOSTS` |
 | Harbor and Docker | `HARBOR_BIN`, `HARBOR_ANALYZE_BIN`, `DOCKER_PLATFORM` |
+| Parallel runs | `MAX_CONTAINERS` (1), `MIN_FREE_MEMORY_MB` (5120), `CONTAINER_START_GAP_SEC` (60), `ORACLE_PARALLEL` (on), `TIER0_WORKERS` (1), `HUNG_TRIAL_GRACE_SEC` (600), `HUNG_TRIAL_BUILD_ALLOWANCE_SEC` (1800), `CHEAT_TRIAL_ATTEMPT_TIMEOUT_SEC` (1800) |
 | Analysis and checks | `ANALYZE_MODEL`, `ANALYZE_TIMEOUT_SEC`, `ANALYZE_TRIAL_TIMEOUT_SEC`, `CHECK_MODEL`, `CHECK_TIMEOUT_SEC`, `CHECK_AGENT_TIMEOUT_SEC`, `CHEAT_TRIAL_TIMEOUT_SEC`, `TB_CHECK_TIMEOUT_SEC`, `VENDOR_STALE_DAYS`, `GPTZERO_API_KEY` |
 | Cost | `LLM_BUDGET_USD`, `AGENT_RUN_BUDGET_USD`, `MIN_TRIAL_COST_USD`, `MIN_TRIALS_FOR_RATE` |
+| Second opinion | `SECOND_OPINION_MODEL` (claude-sonnet-5-5), `SECOND_OPINION_REASONING_EFFORT` (medium) |
 | Gates | `GRADER_ISOLATION_ENFORCE` |
 | Tiers (in `config.py`, not in `.env.example`; set them in `.env` to change) | `TIER1_HACKER_MODEL`, `TIER1_JUDGE_MODEL`, `TIER1_FIXER_MODEL`, `TIER1_REASONING_EFFORT`, `TIER1_ATTEMPT_TIMEOUT_SEC` (1800), `TIER1_ATTEMPT_COST_USD` (1), `TIER1_MAX_COST_USD` (10), and the same `TIER2_*` (attempt cost 2) |
 
@@ -527,7 +540,7 @@ background work and return at once; the page polls `GET /submissions/{id}`.
 | Submissions | `GET /submissions`, `POST /submissions` (upload), `GET /submissions/{id}`, `GET /submissions/{id}/changes`, `GET /submissions/{id}/evidence` (JSON), `GET /submissions/{id}/evidence.zip` (with the raw logs) |
 | Step 1 | `POST /validate`, `/static-checks`, `/hash-proof`, `/tb-static-checks`, `/grader-isolation`, `/leakage-scan`, `/answer-exposure`, `/ai-detection`, `PUT /ai-detection-decision` |
 | Step 2 | `POST /oracle?n=&stress=`, `/nop`, `/image-inventory`, `/fresh-build`, `/worker-probe` (`GET` too) |
-| Step 3 | `POST /sufficiency?runs=`, `/edge-cases?probe=&probe_covered=`, `/rubric-check?rubric=`, `/variant-probe`, `/weak-probe`, `/tier0?repeats=&harbor=`, `/tier1`, `/tier2`, `/tiers`, `/cheat-trial` |
+| Step 3 | `POST /sufficiency?runs=`, `/sufficiency/second-opinion?model=&runs=`, `/edge-cases?probe=&probe_covered=`, `/edge-cases/second-opinion?model=`, `/weak-probe/second-opinion?model=` (all only after the check failed; `GET /second-opinion-models`), `/rubric-check?rubric=`, `/variant-probe`, `/weak-probe`, `/tier0?repeats=&harbor=`, `/tier1`, `/tier2`, `/tiers`, `/cheat-trial` |
 | Agent trials | `POST /agent-trials?n=&append=&model=&reasoning_effort=&max_cost_usd=&cost_mode=` (`agent`, if sent, must be `terminus-2`), `/evidence-set?which=&second=&model=&second_model=&max_cost_usd=`, `/agent-rubric` |
 | After | `POST /regrade?kind=&source=&classify=`, `/failure-analysis?rubric=`, `/review-report` |
 | Other | `POST /idea-review`, `GET /idea-reviews`, `GET /agents`, `GET /agent-models`, `GET /budget`, `GET /versions`, `GET /submissions/{id}/cost` |

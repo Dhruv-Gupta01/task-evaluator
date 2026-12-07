@@ -113,6 +113,28 @@ def compare(data: dict) -> tuple[list[str], list[str]]:
     return problems, extra
 
 
+# The [task] table is free-form in the field list, so the names Harbor reads there are listed here.
+_TASK_FIELDS = {"name", "version", "description", "authors", "keywords"}
+
+
+def known_fields_note(task_root: Path) -> str | None:
+    """Why a Rubric Check `task_toml_schema` failure should not block: every field in task.toml is one Harbor knows
+    or this platform requires. None when that is not shown (an unreadable file, an unknown or extra field, a wrong
+    or missing value), and then the failure stands. The rubric judges names against its own written list, which
+    lags Harbor."""
+    try:
+        data = tomllib.loads((task_root / "task.toml").read_text())
+    except (OSError, ValueError):
+        return None
+    problems, extra = compare(data)
+    task = data.get("task")
+    if problems or extra or (isinstance(task, dict) and set(task) - _TASK_FIELDS):
+        return None
+    return ("Not blocking: the platform's own check found every task.toml field is one Harbor knows or this "
+            "platform requires (network_mode is Harbor's; metadata.oracle_solutions is the platform's). The "
+            "rubric's written field list lags these, so a Terminal-Bench reviewer using it may still flag them.")
+
+
 def check_task_toml_format(task_root: Path, report) -> None:
     try:
         data = tomllib.loads((task_root / "task.toml").read_text())

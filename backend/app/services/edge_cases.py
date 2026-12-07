@@ -69,7 +69,9 @@ runs on inputs not exercising the case does not cover it.
 You also get the REFERENCE SOLUTION. For each case also say whether the reference solution itself handles \
 it ("reference_handles"): a case the reference does not handle is one nobody has shown can be solved.
 
-Respond with ONLY JSON: {"cases": [{"case": "<same text>", "covered": true or false, \
+Answer EVERY case, and give each answer the "index" of the case it is about.
+
+Respond with ONLY JSON: {"cases": [{"index": 0, "case": "<same text>", "covered": true or false, \
 "test": "name of the covering test or null", "reference_handles": true or false, "reason": "one sentence"}]}"""
 
 
@@ -80,6 +82,76 @@ def _json(text: str) -> dict:
     except ValueError:
         data = {}
     return data if isinstance(data, dict) else {}
+
+
+async def _ask_coverage(client, numbered: list[dict], tests: str, solution: str) -> dict[int, dict]:
+    """One coverage call. {index: verdict} for the cases it answered, matched by the number each case was given
+    (or, for an answer without one, by the exact case text)."""
+    checked = _json(
+        (
+            await client.complete(
+                [
+                    Message(role="system", content=COVER_PROMPT),
+                    Message(
+                        role="user",
+                        content=(
+                            f"=== EDGE CASES ===\n{json.dumps(numbered, indent=1)}\n\n=== TESTS ===\n{tests}"
+                            f"\n\n=== REFERENCE SOLUTION ===\n{solution}"
+                        ),
+                    ),
+                ],
+                tools=[],
+            )
+        ).text
+    )
+    by_text = {str(c["case"]): c["index"] for c in numbered}
+    wanted = {c["index"] for c in numbered}
+    out: dict[int, dict] = {}
+    for verdict in checked.get("cases") or []:
+        if not isinstance(verdict, dict) or not isinstance(verdict.get("covered"), bool):
+            continue
+        index = verdict.get("index")
+        if not isinstance(index, int) or index not in wanted:
+            index = by_text.get(str(verdict.get("case")))
+        if index is not None:
+            out[index] = verdict
+    return out
+
+
+async def cover_check(client, cases: list[dict], tests: str, solution: str) -> list[dict]:
+    """Call 2: for each case, does a test fail a solution that mishandles it? One entry per case, in order,
+    with `covered`, `test`, `reason` and `reference_handles` (None when the reference was not assessed). Cases the
+    model leaves out are asked once more; one still unanswered says "not assessed" (it used to be counted as
+    uncovered without saying that nobody had judged it)."""
+    numbered = [{**c, "index": i} for i, c in enumerate(cases)]
+    answers = await _ask_coverage(client, numbered, tests, solution)
+    missing = [c for c in numbered if c["index"] not in answers]
+    if missing:
+        answers.update(await _ask_coverage(client, missing, tests, solution))
+    out = []
+    for i, c in enumerate(cases):
+        verdict = answers.get(i, {})
+        out.append(
+            {
+                "case": str(c["case"])[:300],
+                "expected": str(c.get("expected", ""))[:300],
+                "covered": bool(verdict.get("covered")),
+                "assessed": i in answers,
+                "test": verdict.get("test"),
+                "reason": str(verdict.get("reason", "not assessed: the model gave no verdict for this case"))[:300],
+                # False when the Oracle itself does not handle the case: nobody has shown it can be solved.
+                "reference_handles": verdict.get("reference_handles") if isinstance(verdict.get("reference_handles"), bool) else None,
+            }
+        )
+    return out
+
+
+async def recheck_uncovered(task_root: Path, cases: list[dict], client) -> list[dict]:
+    """The second opinion: the same coverage question on only the cases the first model called uncovered,
+    asked of another model. `cases` carry `case` and `expected`."""
+    tests = read_text_files(task_root / "tests") if (task_root / "tests").is_dir() else ""
+    solution = read_text_files(task_root / "solution") if (task_root / "solution").is_dir() else ""
+    return await cover_check(client, cases, tests, solution)
 
 
 async def run_edge_case_check(task_root: Path) -> dict:
@@ -103,36 +175,5 @@ async def run_edge_case_check(task_root: Path) -> dict:
     if not cases:
         return {"cases": [], "error": "the model listed no edge cases"}
 
-    checked = _json(
-        (
-            await client.complete(
-                [
-                    Message(role="system", content=COVER_PROMPT),
-                    Message(
-                        role="user",
-                        content=(
-                            f"=== EDGE CASES ===\n{json.dumps(cases, indent=1)}\n\n=== TESTS ===\n{tests}"
-                            f"\n\n=== REFERENCE SOLUTION ===\n{solution}"
-                        ),
-                    ),
-                ],
-                tools=[],
-            )
-        ).text
-    )
-    by_case = {str(c.get("case")): c for c in (checked.get("cases") or []) if isinstance(c, dict)}
-    out = []
-    for c in cases:
-        verdict = by_case.get(str(c["case"]), {})
-        out.append(
-            {
-                "case": str(c["case"])[:300],
-                "expected": str(c.get("expected", ""))[:300],
-                "covered": bool(verdict.get("covered")),
-                "test": verdict.get("test"),
-                "reason": str(verdict.get("reason", "not assessed"))[:300],
-                # False when the Oracle itself does not handle the case: nobody has shown it can be solved.
-                "reference_handles": verdict.get("reference_handles") if isinstance(verdict.get("reference_handles"), bool) else None,
-            }
-        )
+    out = await cover_check(client, cases, tests, solution)
     return {"cases": out, "spec_files": [rel for rel, _ in specs]}

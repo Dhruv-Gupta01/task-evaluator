@@ -61,17 +61,22 @@ def rubric_info(today: date | None = None) -> dict:
     return info
 
 
-def rubric_summary(results: list[dict], warning_criteria: list[str]) -> dict:
+def rubric_summary(results: list[dict], warning_criteria: list[str],
+                   platform_notes: dict[str, str] | None = None) -> dict:
     """Sorts `harbor check` outcomes by severity (G2b). Harbor 0.23.0 ignores the
     rubric's `severity` field and reports a plain fail, so a failed warning-level
-    criterion is moved to `warnings` here: it is shown, but it does not block."""
+    criterion is moved to `warnings` here: it is shown, but it does not block.
+    `platform_notes` does the same for a criterion the platform's own code shows to be unfounded, and records why."""
     summary: dict = {"blocking_fails": [], "warnings": [], "passed": 0, "not_applicable": 0}
     warn = set(warning_criteria)
     for result in results:
         for name, check in (result.get("checks") or {}).items():
             outcome = check.get("outcome") if isinstance(check, dict) else None
             if outcome == "fail":
-                summary["warnings" if name in warn else "blocking_fails"].append(name)
+                note = (platform_notes or {}).get(name)
+                if note:
+                    summary.setdefault("platform_notes", {})[name] = note
+                summary["warnings" if note or name in warn else "blocking_fails"].append(name)
             elif outcome == "pass":
                 summary["passed"] += 1
             elif outcome == "not_applicable":

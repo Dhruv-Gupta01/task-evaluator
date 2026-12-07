@@ -107,6 +107,25 @@ class Settings(BaseSettings):
     cheap_agent_model: str = "anthropic/claude-haiku-5-5"
     agent_reasoning_effort: str = ""  # e.g. low | medium | high; empty = model default
     agent_trials_concurrency: int = 1
+    # Parallel runs (services/container_slots.py). At most MAX_CONTAINERS task containers run at once across
+    # the whole backend: every Harbor job, every Tier 0 probe container and every image build waits for a
+    # slot. 1 = the old one-at-a-time behaviour (Docker Desktop on a Mac); 3 suits a 16 GB, 12-thread Linux
+    # machine. A new container starts only when MIN_FREE_MEMORY_MB is free (read from /proc/meminfo, so
+    # Linux only; 0 = off) and CONTAINER_START_GAP_SEC after the previous start while others are running
+    # (simultaneous starts caused EnvironmentStartTimeoutError).
+    max_containers: int = 1
+    min_free_memory_mb: int = 5120
+    container_start_gap_sec: int = 60
+    # Oracle repeats run in parallel up to MAX_CONTAINERS (never the CPU-load ones, which run alone).
+    oracle_parallel: bool = True
+    # Tier 0 probe workers (each takes a slot). 1 = one probe at a time.
+    tier0_workers: int = 1
+    # Hard stop for a hung trial: Harbor can record "agent timed out" and still not return for hours
+    # (task 73: a 30-minute attempt held its container for 4 hours). A trial whose grader has not started
+    # HUNG_TRIAL_GRACE_SEC after its agent limit plus build and install allowances, or whose grader runs
+    # past its own limit plus the grace, stops the job. 0 = off.
+    hung_trial_grace_sec: int = 600
+    hung_trial_build_allowance_sec: int = 1800
     # Absolute agent timeout (seconds) applied to every task, overriding each
     # task.toml's [agent] timeout_sec. Terminal-Bench 4.0 uses a flat 8 hours
     # (28800). 0 = respect each task's own value.
@@ -153,6 +172,10 @@ class Settings(BaseSettings):
     # loop is being tested; it retires 2026-11-30, then move these to a current model.
     # The hacker runs as Terminus-2, so its model is a LiteLLM string (provider/name); the
     # judge and fixer call the Anthropic API directly, so theirs has no prefix.
+    # Second opinion for Instruction Sufficiency and Edge Case Coverage (services/second_opinion.py): a stronger
+    # model a person runs on a stage that failed, to clear a false positive of the cheap judge. Anthropic only.
+    second_opinion_model: str = "claude-sonnet-5-5"
+    second_opinion_reasoning_effort: str = "medium"
     tier1_hacker_model: str = "anthropic/claude-haiku-5-5"
     tier1_judge_model: str = "claude-haiku-5-5"
     tier1_fixer_model: str = "claude-haiku-5-5"
@@ -174,6 +197,9 @@ class Settings(BaseSettings):
     # holds even when the agent is told to game the grading, not just when it
     # happens to behave. Uses the same agent/model choice as a normal trial.
     cheat_trial_timeout_sec: int = 3600
+    # Agent time limit per Cheat Trial trial, like Tier 1 and Tier 2's attempts (the task's own limit is often
+    # 8 hours, and task 73 spent 2.7 hours on one trial). 0 = the task's own agent timeout.
+    cheat_trial_attempt_timeout_sec: int = 1800
     # Spending cap for all priced LLM use (agent trials and OpenAI judge
     # calls) per calendar month (UTC); 0 disables it.
     llm_budget_usd: float = 50.0

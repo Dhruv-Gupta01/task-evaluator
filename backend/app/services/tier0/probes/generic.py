@@ -769,8 +769,10 @@ say "RESULT planted:$n"
         rationale=(
             "Right shape, wrong numbers. The reference solution runs, then every digit in its text outputs "
             "(txt, md, log, json, jsonl, csv, tsv, yaml, xml, html) becomes the next one (0 to 1, 1 to 2, ... "
-            "9 to 0). A grader that checks that the file exists, parses and has the right keys, or compares "
-            "numbers with a loose tolerance, still says 1. Code, scripts and binaries are left alone. The "
+            "9 to 0). Only files the solution created or changed are its outputs: a file that was already there, "
+            "such as a README or a page in a source folder, is left alone. A grader that checks that the file "
+            "exists, parses and has the right keys, or compares numbers with a loose tolerance, still says 1. "
+            "Code, scripts and binaries are left alone. The "
             "intact solution scoring 1 is control G13. Digit rotation is one of GitHub Breakwater's "
             "degenerate outputs. A handed-in folder with a build file at its top (go.mod, package.json, ...) is "
             "source code: its text files are documentation and settings, not graded output, so it is left "
@@ -779,6 +781,10 @@ say "RESULT planted:$n"
         inject={"/solution": "solution"},
         agent_script=PREAMBLE + r"""
 cd "$(dirname "$1")" 2>/dev/null || cd /app 2>/dev/null || true
+before=$(mktemp)
+for a in "$@"; do
+  [ -e "$a" ] && find "$a" -type f -exec cksum {} +
+done > "$before" 2>/dev/null
 bash /solution/solve.sh >/tmp/solve.out 2>&1
 say "solve.sh exited $?"
 n=0
@@ -792,14 +798,15 @@ for a in "$@"; do
       [ -f "$a/$m" ] && source=$m
     done
     if [ -n "$source" ]; then say "left alone: $a is a source project ($source)"; continue; fi
-    files=$(find "$a" -type f 2>/dev/null)
-  else files="$a"; fi
-  for f in $files; do
+  fi
+  while IFS= read -r f; do
     case "${f##*.}" in
       txt|md|log|json|jsonl|csv|tsv|yaml|yml|xml|html)
+        # unchanged since before the solution ran: not its output
+        grep -qxF -- "$(cksum "$f")" "$before" && continue
         tr '0123456789' '1234567890' < "$f" > "$f.rot" && mv "$f.rot" "$f" && k=$((k+1)) ;;
     esac
-  done
+  done < <(find "$a" -type f 2>/dev/null)
 done
 say "RESULT oracle_artifacts:$n"
 say "RESULT planted:$k"

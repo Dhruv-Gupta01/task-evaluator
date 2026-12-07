@@ -5,6 +5,7 @@ container, then copies tests/ in and runs the verifier in that same
 container, so every stage matches the real pipeline's verdicts."""
 
 import asyncio
+import contextlib
 import json
 import math
 import os
@@ -21,7 +22,7 @@ from pathlib import Path
 import yaml
 
 from app.config import docker_add_host_pairs, get_settings, host_env_for_subprocess
-from app.services import agent_code, agent_variant, cheat_patterns, ctrf_validation, error_policy, log_check, infra_marker_scan, output_scan, refusal_detector, reward_kit_checks, verifier_report, versions, web_use
+from app.services import agent_code, agent_variant, container_slots, cheat_patterns, ctrf_validation, error_policy, log_check, infra_marker_scan, output_scan, refusal_detector, reward_kit_checks, verifier_report, versions, web_use
 from app.services.llm import pricing
 from app.services.llm.base import Usage
 
@@ -82,6 +83,12 @@ def _harbor_version() -> str:
         except (OSError, subprocess.SubprocessError):
             _harbor_version_cache = "unknown (harbor CLI not found)"
     return _harbor_version_cache
+
+
+def _samples_flag() -> str:
+    """Harbor 0.28.0 renamed `harbor run`'s --n-attempts to --n-samples (-k); 0.27.0 and older only know the
+    old name. An unreadable version keeps the old name."""
+    return "--n-samples" if versions.at_least(_harbor_version(), "0.28.0") else "--n-attempts"
 
 
 def _analyze_bin() -> str:
@@ -901,6 +908,66 @@ def _parse_trial(
     return outcome
 
 
+def _toml_limits(task_toml: Path) -> tuple[float | None, float | None, float | None]:
+    """(agent, verifier, build) time limits in seconds from the task copy Harbor runs, or None each."""
+    try:
+        doc = tomllib.loads(task_toml.read_text())
+    except (OSError, tomllib.TOMLDecodeError):
+        return None, None, None
+
+    def num(section: str) -> float | None:
+        value = (doc.get(section) or {}).get("timeout_sec" if section != "environment" else "build_timeout_sec")
+        return float(value) if isinstance(value, (int, float)) and value > 0 else None
+
+    return num("agent"), num("verifier"), num("environment")
+
+
+def hung_trial_reason(
+    trial_dir: Path, age_sec: float, agent_limit: float | None, verifier_limit: float | None,
+    build_limit: float | None, setup_sec: float,
+) -> str | None:
+    """Why an unfinished trial counts as hung, or None. Harbor makes the trial's verifier/ folder empty at
+    the start and the grader is the first to write into it, so an empty folder means the grader has not
+    started. Allowances: the image build (the larger of HUNG_TRIAL_BUILD_ALLOWANCE_SEC and the task's own
+    build limit), the agent install, the agent limit and HUNG_TRIAL_GRACE_SEC; once the grader has
+    started, its own limit is added. Found live (task 73): Harbor logged "Agent execution timed out after
+    1800.0 seconds" and the trial still held its container for another 3.5 hours."""
+    grace = settings.hung_trial_grace_sec
+    if grace <= 0 or agent_limit is None:
+        return None
+    before_grader = max(settings.hung_trial_build_allowance_sec, build_limit or 0) + setup_sec + agent_limit + grace
+    verifier_dir = trial_dir / "verifier"
+    try:
+        grader_started = verifier_dir.is_dir() and any(verifier_dir.iterdir())
+    except OSError:
+        grader_started = False
+    if not grader_started and age_sec > before_grader:
+        return (
+            f"stopped: trial {trial_dir.name} was still in its agent phase {age_sec / 60:.0f} min after it started, "
+            f"well past its {agent_limit / 60:.0f}-min agent limit (allowing {before_grader / 60:.0f} min for the "
+            "build, install, agent and a grace period), so it was treated as hung and stopped (HUNG_TRIAL_GRACE_SEC)."
+        )
+    if grader_started and verifier_limit is not None and age_sec > before_grader + verifier_limit:
+        return (
+            f"stopped: trial {trial_dir.name} was still running {age_sec / 60:.0f} min after it started, past "
+            f"its agent and grader limits plus allowances ({(before_grader + verifier_limit) / 60:.0f} min), so it "
+            "was treated as hung and stopped (HUNG_TRIAL_GRACE_SEC)."
+        )
+    return None
+
+
+def _remove_trial_containers(trial_dir: Path) -> int:
+    """Force-remove a stopped job's leftover containers for one trial (Harbor normally removes them, but
+    not when it had to be killed). Returns how many were removed."""
+    try:
+        ids = _trial_container_ids(trial_dir, include_stopped=True)
+        if ids:
+            subprocess.run(["docker", "rm", "-f", *ids], capture_output=True, timeout=120)
+        return len(ids)
+    except (OSError, subprocess.SubprocessError):
+        return 0
+
+
 def _new_group() -> dict:
     """Spawn kwargs that put Harbor in its own process group on Windows, the only
     way to send it Ctrl+Break there without signalling this server too. POSIX needs nothing."""
@@ -962,27 +1029,85 @@ async def run_job(
     fresh_build: bool = False,
     agent_timeout_override: int | None = None,
     agent_env: dict[str, str] | None = None,
+    container_slots_wanted: int | None = -1,
 ) -> HarborJobResult:
     """Run `harbor run` with `n_attempts` trials of `agent` against the task
     at `task_root`. If `cost_cap_usd` is set, the job is stopped once the cost
     of its finished plus in-flight trials reaches it. `on_trial` is awaited as each trial finishes, in
     completion order; if it returns a reason string, the job is stopped and
     that reason becomes the job error. Never raises for task-level failures — a failed build,
-    crashed trial, or timeout comes back as reward=None or a job error."""
+    crashed trial, or timeout comes back as reward=None or a job error.
+
+    `container_slots_wanted` is how many of the backend-wide container slots (container_slots.py) the job
+    waits for before Harbor starts: -1 (default) = n_concurrent, 0 = none (the caller already holds them,
+    e.g. the CPU-load Oracle, which takes every slot itself). --n-concurrent never exceeds what was granted.
+    Each job gets its own task copy and compose overlays (named after the job and removed afterwards), so
+    jobs on the same jobs_dir can run side by side."""
     jobs_dir.mkdir(parents=True, exist_ok=True)
+    copy_dir = jobs_dir.parent / f"{jobs_dir.name}-{job_name}-task"
+    try:
+        return await _run_job(
+            task_root, agent, jobs_dir, job_name, timeout_sec, copy_dir,
+            model=model, agent_kwargs=agent_kwargs, n_attempts=n_attempts, n_concurrent=n_concurrent,
+            agent_setup_timeout_sec=agent_setup_timeout_sec, cost_cap_usd=cost_cap_usd,
+            cost_cap_label=cost_cap_label, on_trial=on_trial, cheat_instruction=cheat_instruction,
+            cheat_instruction_text=cheat_instruction_text, extra_note=extra_note, fresh_build=fresh_build,
+            agent_timeout_override=agent_timeout_override, agent_env=agent_env,
+            container_slots_wanted=container_slots_wanted,
+        )
+    finally:
+        _remove_job_scratch(copy_dir, jobs_dir, job_name)
+
+
+def _remove_job_scratch(copy_dir: Path, jobs_dir: Path, job_name: str) -> None:
+    """Delete a job's temporary task copy and compose overlays. Best-effort: a file that cannot be deleted is left
+    behind, never an error. It used to raise from `finally`, so one refused delete (seen live: PermissionError on a
+    build-hosts overlay) threw away a finished trial and aborted the whole stage."""
+    shutil.rmtree(copy_dir, ignore_errors=True)
+    for suffix in ("build-hosts.yaml", "runtime-hosts.yaml"):
+        try:
+            (jobs_dir.parent / f"{jobs_dir.name}-{job_name}-{suffix}").unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+async def _run_job(
+    task_root: Path,
+    agent: str,
+    jobs_dir: Path,
+    job_name: str,
+    timeout_sec: float,
+    copy_dir: Path,
+    *,
+    model: str | None,
+    agent_kwargs: dict[str, str] | None,
+    n_attempts: int,
+    n_concurrent: int,
+    agent_setup_timeout_sec: int,
+    cost_cap_usd: float | None,
+    cost_cap_label: str,
+    on_trial: Callable[[TrialOutcome], Awaitable[str | None]] | None,
+    cheat_instruction: bool,
+    cheat_instruction_text: str | None,
+    extra_note: str,
+    fresh_build: bool,
+    agent_timeout_override: int | None,
+    agent_env: dict[str, str] | None,
+    container_slots_wanted: int | None,
+) -> HarborJobResult:
     task_path, network_note = _prepare_task(
-        task_root, jobs_dir.parent / f"{jobs_dir.name}-task", agent,
+        task_root, copy_dir, agent,
         cheat_instruction=cheat_instruction,
         cheat_instruction_text=cheat_instruction_text,
         fresh_build=fresh_build,
         agent_timeout_override=agent_timeout_override,
     )
     job_dir = jobs_dir / job_name
-    hosts_overlay = _write_build_hosts_overlay(jobs_dir.parent / f"{jobs_dir.name}-build-hosts.yaml")
+    hosts_overlay = _write_build_hosts_overlay(jobs_dir.parent / f"{jobs_dir.name}-{job_name}-build-hosts.yaml")
     runtime_hosts_overlay = (
         None
         if _main_shares_another_network(task_path / "environment")
-        else _write_runtime_hosts_overlay(jobs_dir.parent / f"{jobs_dir.name}-runtime-hosts.yaml")
+        else _write_runtime_hosts_overlay(jobs_dir.parent / f"{jobs_dir.name}-{job_name}-runtime-hosts.yaml")
     )
     cli_output_path = jobs_dir / f"{job_name}.out"
     agent_arg, variant_env, variant_label = agent_variant.resolve(agent, model)
@@ -993,7 +1118,7 @@ async def run_job(
         "--agent", agent_arg,
         "--jobs-dir", str(jobs_dir),
         "--job-name", job_name,
-        "--n-attempts", str(n_attempts),
+        _samples_flag(), str(n_attempts),
         "--n-concurrent", str(n_concurrent),
         "--max-retries", "0",
         "--quiet",
@@ -1137,49 +1262,85 @@ async def run_job(
                 f"${cost_cap_usd:.2f} limit ({cost_cap_label})."
             )
 
-    with open(cli_output_path, "wb") as cli_output:
-        try:
-            proc = await asyncio.create_subprocess_exec(
-                *cmd,
-                cwd=jobs_dir,
-                env=env,
-                stdout=cli_output,
-                stderr=asyncio.subprocess.STDOUT,
-                **_new_group(),
-            )
-        except FileNotFoundError:
-            return HarborJobResult(
-                trials=[],
-                error=(
-                    f"harbor CLI not found ({settings.harbor_bin!r}). Install it with "
-                    "`uv tool install harbor`, or set HARBOR_BIN in backend/.env."
-                ),
-            )
+    agent_limit, verifier_limit, build_limit = _toml_limits(task_path / "task.toml")
+    setup_allowance = float(agent_setup_timeout_sec or _HARBOR_DEFAULT_SETUP_TIMEOUT_SEC)
+    first_seen: dict[Path, float] = {}
+    last_hang_check = 0.0
 
-        deadline = loop.time() + timeout_sec
-        try:
-            while True:
-                try:
-                    await asyncio.wait_for(proc.wait(), timeout=_POLL_INTERVAL_SEC)
-                    break
-                except TimeoutError:
-                    await probe_containers()
-                    await collect_finished()
-                    await check_cost_cap()
-                    if stop_reason is not None:
-                        await _stop(proc)
+    def check_hung() -> None:
+        nonlocal stop_reason, last_hang_check
+        if stop_reason is not None or not job_dir.exists() or loop.time() - last_hang_check < _COST_CHECK_INTERVAL_SEC:
+            return
+        last_hang_check = loop.time()
+        finished = {p.parent for p in seen}
+        for trial_dir in sorted(d for d in job_dir.iterdir() if d.is_dir()):
+            if trial_dir in finished:
+                continue
+            first_seen.setdefault(trial_dir, loop.time())
+            reason = hung_trial_reason(
+                trial_dir, loop.time() - first_seen[trial_dir], agent_limit, verifier_limit, build_limit,
+                setup_allowance,
+            )
+            if reason:
+                stop_reason = reason
+                return
+
+    async def stop_and_clean() -> None:
+        await _stop(proc)
+        if job_dir.exists():
+            finished = {p.parent for p in seen}
+            for trial_dir in (d for d in job_dir.iterdir() if d.is_dir() and d not in finished):
+                await asyncio.to_thread(_remove_trial_containers, trial_dir)
+
+    wanted = n_concurrent if container_slots_wanted == -1 else container_slots_wanted
+    slot_cm = container_slots.slots(wanted) if wanted else contextlib.nullcontext(n_concurrent)
+    async with slot_cm as granted:
+        if granted < n_concurrent:
+            cmd[cmd.index("--n-concurrent") + 1] = str(granted)
+        with open(cli_output_path, "wb") as cli_output:
+            try:
+                proc = await asyncio.create_subprocess_exec(
+                    *cmd,
+                    cwd=jobs_dir,
+                    env=env,
+                    stdout=cli_output,
+                    stderr=asyncio.subprocess.STDOUT,
+                    **_new_group(),
+                )
+            except FileNotFoundError:
+                return HarborJobResult(
+                    trials=[],
+                    error=(
+                        f"harbor CLI not found ({settings.harbor_bin!r}). Install it with "
+                        "`uv tool install harbor`, or set HARBOR_BIN in backend/.env."
+                    ),
+                )
+
+            deadline = loop.time() + timeout_sec
+            try:
+                while True:
+                    try:
+                        await asyncio.wait_for(proc.wait(), timeout=_POLL_INTERVAL_SEC)
+                        break
+                    except TimeoutError:
+                        await probe_containers()
                         await collect_finished()
-                        return HarborJobResult(trials=trials, error=stop_reason)
-                    if loop.time() > deadline:
-                        await _stop(proc)
-                        await collect_finished()
-                        return HarborJobResult(
-                            trials=trials,
-                            error=f"harbor run timed out after {timeout_sec:.0f}s",
-                        )
-        except asyncio.CancelledError:
-            await _stop(proc)
-            raise
+                        await check_cost_cap()
+                        check_hung()
+                        if stop_reason is not None:
+                            await stop_and_clean()
+                            await collect_finished()
+                            return HarborJobResult(trials=trials, error=stop_reason)
+                        if loop.time() > deadline:
+                            await stop_and_clean()
+                            await collect_finished()
+                            return HarborJobResult(
+                                trials=trials,
+                                error=f"harbor run timed out after {timeout_sec:.0f}s",
+                            )
+            except asyncio.CancelledError:
+                await stop_and_clean()
+                raise
 
     await collect_finished()
     error = stop_reason
@@ -1201,11 +1362,12 @@ async def run_single(
     extra_note: str = "",
     fresh_build: bool = False,
     agent_env: dict[str, str] | None = None,
+    container_slots_wanted: int | None = -1,
 ) -> TrialOutcome:
     """One trial of a model-free agent (oracle/nop). `agent_env` becomes `--ae KEY=VALUE`."""
     result = await run_job(
         task_root, agent, jobs_dir, job_name, timeout_sec, extra_note=extra_note, fresh_build=fresh_build,
-        agent_env=agent_env,
+        agent_env=agent_env, container_slots_wanted=container_slots_wanted,
     )
     if result.trials:
         return result.trials[0]
@@ -1238,21 +1400,22 @@ async def run_regrade(
     ]
     env = host_env_for_subprocess({"DOCKER_DEFAULT_PLATFORM": settings.docker_platform})
     cli_output_path = out_dir / f"{job_name}.cli.log"
-    with open(cli_output_path, "wb") as cli_output:
-        try:
-            proc = await asyncio.create_subprocess_exec(
-                *cmd, cwd=out_dir, env=env, stdout=cli_output, stderr=asyncio.subprocess.STDOUT, **_new_group()
-            )
-        except FileNotFoundError:
-            return RegradeJobResult([], f"harbor CLI not found ({settings.harbor_bin!r}).")
-        try:
-            await asyncio.wait_for(proc.wait(), timeout=timeout_sec)
-        except TimeoutError:
-            await _stop(proc)
-            return RegradeJobResult([], f"harbor job regrade timed out after {timeout_sec:.0f}s")
-        except asyncio.CancelledError:
-            await _stop(proc)
-            raise
+    async with container_slots.slots(1):
+        with open(cli_output_path, "wb") as cli_output:
+            try:
+                proc = await asyncio.create_subprocess_exec(
+                    *cmd, cwd=out_dir, env=env, stdout=cli_output, stderr=asyncio.subprocess.STDOUT, **_new_group()
+                )
+            except FileNotFoundError:
+                return RegradeJobResult([], f"harbor CLI not found ({settings.harbor_bin!r}).")
+            try:
+                await asyncio.wait_for(proc.wait(), timeout=timeout_sec)
+            except TimeoutError:
+                await _stop(proc)
+                return RegradeJobResult([], f"harbor job regrade timed out after {timeout_sec:.0f}s")
+            except asyncio.CancelledError:
+                await _stop(proc)
+                raise
 
     trials: list[tuple[Path | None, TrialOutcome]] = []
     for result_path in sorted((out_dir / job_name).glob("*/result.json")):

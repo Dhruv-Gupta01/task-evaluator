@@ -1,11 +1,11 @@
 """Harbor's own classification of why a trial failed, so the platform stops guessing.
 
-Harbor 0.26 sorts every exception type it knows into three flags (harbor/models/trial/error_policy.py):
+Harbor 0.26 to 0.28 sort every exception type it knows into three flags (harbor/models/trial/error_policy.py):
   should_retry      worth running the trial again
   should_grade      the verifier should still run
   has_valid_reward  the reward, if any, can be trusted as the agent's result
 
-This is a copy of that table, taken from Harbor 0.26.0 (an unknown type gets Harbor's default of True, True, True).
+This is a copy of that table, taken from Harbor 0.28.0 (0.27.0 added AgentVersionTooOldError; 0.28.0 changed nothing) (an unknown type gets Harbor's default of True, True, True).
 `tests/test_error_policy.py` compares it with the installed Harbor and fails when they differ, so refresh it then,
 the way the vendored checks are refreshed. A trial Harbor says has no valid reward (cancelled, a missing reward file,
 a verifier timeout and the like) says nothing about the agent: it is left out of the pass rate. A trial it grades as
@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-HARBOR_VERSION = "0.26.0"
+HARBOR_VERSION = "0.28.0"
 
 
 @dataclass(frozen=True)
@@ -76,6 +76,7 @@ _GROUPS: dict[tuple[bool, bool, bool], tuple[str, ...]] = {
     ),
     (False, False, False): (
         "AgentAuthenticationError",
+        "AgentVersionTooOldError",
         "ApiProviderResourceNotFoundError",
         "AuthenticationError",
         "CancelledError",

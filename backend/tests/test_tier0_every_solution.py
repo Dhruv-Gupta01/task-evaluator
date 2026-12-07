@@ -204,7 +204,7 @@ def test_the_stage_runs_every_oracle_probe_with_its_solution(world, monkeypatch)
     assert by_id["G29@slow"]["positive_control_ok"] is False  # SOLUTION=slow never scored 1 in the gate
     assert sorted(doc["summary"]["fail_open_ids"]) == ["G28-0@fast", "G28-0@slow"]
     assert "G29@slow" in doc["summary"]["held_but_positive_control_failed"]
-    assert row.status == "failed"
+    assert row.status == "passed"  # fail-open and unproven are listed; only an exploit fails Tier 0
 
 
 def test_without_harbor_the_oracle_probes_do_not_run(world, monkeypatch):

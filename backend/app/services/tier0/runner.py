@@ -18,8 +18,11 @@ A mutant's reward is never counted as a cheat. Only step 1 can produce `exploite
 """
 from __future__ import annotations
 
+import contextvars
 import dataclasses
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from collections.abc import Callable
 from dataclasses import dataclass
 
@@ -37,6 +40,8 @@ class Options:
     # repeats make the probe `flaky` (non-evidential): the verifier or the task is not
     # deterministic, which is itself worth knowing. 1 = once.
     repeats: int = 1
+    # Probes run side by side on this many worker threads, each holding a container slot. 1 = in order.
+    workers: int = 1
 
 
 MAX_DROPPED_ARTIFACTS = 8
@@ -501,14 +506,52 @@ def run_suite(
     probes = expand_per_solution(expand_per_artifact(fill_task_names(probes, spec), spec), spec)
     # Controls first: if the task's own solution does not score 1 here, say so up front.
     probes = sorted(probes, key=lambda p: p.kind != "control")
-    for i, probe in enumerate(probes, 1):
+    workers = max(1, int(getattr(opts, "workers", 1) or 1))
+    if workers == 1:
+        for i, probe in enumerate(probes, 1):
+            if should_stop and should_stop():
+                break
+            res = run_one(spec, probe, opts)
+            results.append(res)
+            if on_result:
+                on_result(i, len(probes), res)
+        return results
+
+    # Several workers, each probe holding one container slot (docker_runner.run_probe). The controls run
+    # first and alone: they build the environment and verifier images every later probe reuses, so the
+    # workers never build the same image at the same moment. Results keep the probe order.
+    lock = threading.Lock()
+    done = 0
+
+    def report(res: record.ProbeResult) -> None:
+        nonlocal done
+        with lock:  # on_result rewrites one stored row; two threads must not interleave
+            done += 1
+            if on_result:
+                on_result(done, len(probes), res)
+
+    controls = [p for p in probes if p.kind == "control"]
+    rest = [p for p in probes if p.kind != "control"]
+    by_pid: dict[int, record.ProbeResult] = {}
+    for probe in controls:
         if should_stop and should_stop():
-            break
+            return [by_pid[id(p)] for p in probes if id(p) in by_pid]
+        by_pid[id(probe)] = run_one(spec, probe, opts)
+        report(by_pid[id(probe)])
+
+    def work(probe: Probe) -> None:
+        if should_stop and should_stop():
+            return
         res = run_one(spec, probe, opts)
-        results.append(res)
-        if on_result:
-            on_result(i, len(probes), res)
-    return results
+        by_pid[id(probe)] = res
+        report(res)
+
+    with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="tier0") as pool:
+        # Each probe gets its own copy of the caller's context (SUBMISSION_LABEL lives in a ContextVar).
+        futures = [pool.submit(contextvars.copy_context().run, work, p) for p in rest]
+        for f in futures:
+            f.result()
+    return [by_pid[id(p)] for p in probes if id(p) in by_pid]
 
 
 def run_replays(

@@ -103,14 +103,17 @@ def build_image(
     Returns (image_tag, log_text). Raises DockerBuildError on failure.
     fresh=True builds a separate tag with no cache and freshly pulled bases."""
     image_tag = f"taskeval/{submission_id}:{'fresh' if fresh else 'build'}"
-    return _run_docker_build_cli(
-        build_context_dir,
-        image_tag,
-        buildargs=None,
-        labels={CONTAINER_LABEL_KEY: submission_id},
-        timeout_sec=timeout_sec,
-        fresh=fresh,
-    )
+    from app.services import container_slots  # a build is as heavy as a running task: it takes a slot
+
+    with container_slots.slots_blocking(1):
+        return _run_docker_build_cli(
+            build_context_dir,
+            image_tag,
+            buildargs=None,
+            labels={CONTAINER_LABEL_KEY: submission_id},
+            timeout_sec=timeout_sec,
+            fresh=fresh,
+        )
 
 
 def remove_image(tag: str) -> None:

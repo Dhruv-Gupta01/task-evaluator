@@ -142,7 +142,7 @@ GAPS:
 """
 
 
-async def _group_gaps(gaps: list[str]) -> list[list[int]]:
+async def _group_gaps(gaps: list[str], client=None) -> list[list[int]]:
     """Indices of `gaps` grouped by problem. One cheap judge call; falls back to
     one group per distinct text if the call fails or answers inconsistently."""
     fallback = [[i] for i in range(len(gaps))]
@@ -150,7 +150,7 @@ async def _group_gaps(gaps: list[str]) -> list[list[int]]:
         return fallback
     listing = "\n".join(f"{i}. {g}" for i, g in enumerate(gaps))
     try:
-        response = await get_llm_client().complete(
+        response = await (client or get_llm_client()).complete(
             [Message(role="user", content=GROUP_PROMPT + listing)], tools=[]
         )
         match = re.search(r"\{.*\}", response.text, re.DOTALL)
@@ -220,12 +220,13 @@ def test_phrase_hits(task_root: Path) -> list[str]:
     return hits
 
 
-async def run_sufficiency_judge(task_root: Path, runs: int = 1, image_section: str = "") -> dict:
+async def run_sufficiency_judge(task_root: Path, runs: int = 1, image_section: str = "", client=None) -> dict:
     """`runs` independent judge calls (the later ones see the sections in a
     different order); the majority decides and disagreement is reported.
     `image_section` (image_inventory.judge_section) says which environment/
     files really reach the agent's container; empty when Build recorded no
-    image listing, and then every environment/ file counts as visible."""
+    image listing, and then every environment/ file counts as visible. `client` is the model to ask
+    (None = the judge set in .env); the second opinion passes a stronger one."""
     instruction_path = task_root / "instruction.md"
     environment_dir = task_root / "environment"
     tests_dir = task_root / "tests"
@@ -267,7 +268,7 @@ async def run_sufficiency_judge(task_root: Path, runs: int = 1, image_section: s
     if readme_text:
         hidden += f"\n=== HIDDEN: README.md (author notes; the agent never sees them) ===\n{readme_text}\n"
 
-    client = get_llm_client()
+    client = client or get_llm_client()
     verdicts = []
     for i in range(max(1, min(runs, 3))):
         user_content = visible + hidden if i % 2 == 0 else hidden + visible
@@ -280,6 +281,6 @@ async def run_sufficiency_judge(task_root: Path, runs: int = 1, image_section: s
         )
         verdicts.append(_parse_verdict(response.text))
     flat = [g for v in verdicts for g in dict.fromkeys(v["gaps"])]
-    result = _merge(verdicts, await _group_gaps(flat) if len(verdicts) > 1 else None)
+    result = _merge(verdicts, await _group_gaps(flat, client) if len(verdicts) > 1 else None)
     result["test_phrases"] = phrases
     return result

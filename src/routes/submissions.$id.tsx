@@ -51,6 +51,8 @@ import { StatusBadge } from "@/components/StatusBadge";
 import { LogPanel } from "@/components/LogPanel";
 import { GraderIsolationPanel } from "@/components/GraderIsolationPanel";
 import { WorkerProbePanel } from "@/components/WorkerProbePanel";
+import { SecondOpinionPanel } from "@/components/SecondOpinionPanel";
+import { PipelinePanel } from "@/components/PipelinePanel";
 import { HashProofPanel } from "@/components/HashProofPanel";
 import { EvidenceSetPanel } from "@/components/EvidenceSetPanel";
 import { AgentRubricPanel } from "@/components/AgentRubricPanel";
@@ -103,6 +105,9 @@ function SubmissionDetail() {
         d.agent_trials.status === "running" ||
         d.sufficiency.status === "running" ||
         d.sufficiency.status === "pending" ||
+        isActive(d.sufficiency.second_opinion?.status ?? "not-run") ||
+        isActive(d.edge_cases.second_opinion?.status ?? "not-run") ||
+        isActive(d.weak_probe.second_opinion?.status ?? "not-run") ||
         isActive(d.failure_analysis.status) ||
         isActive(d.variant_probe.status) ||
         isActive(d.weak_probe.status) ||
@@ -546,6 +551,7 @@ function SubmissionDetail() {
         </div>
       </div>
 
+      <PipelinePanel id={id} onChange={invalidate} />
       {changes?.against && changes.counts && <ChangesBanner changes={changes} />}
       {data.checksum.consistent === false && (
         <div className="mb-6 flex items-start gap-2 rounded-md border border-red-500/30 bg-red-500/10 p-3 text-sm text-red-700 dark:text-red-400">
@@ -1171,7 +1177,19 @@ function SubmissionDetail() {
                 : "Insufficient — see gaps below."}
             </div>
           )}
-          <LogPanel logs={data.sufficiency.logs} title="Sufficiency verdict" />
+          <SecondOpinionPanel
+            id={id}
+            kind="sufficiency"
+            status={data.sufficiency.status}
+            firstStatus={data.sufficiency.first_status}
+            decidedBy={data.sufficiency.decided_by}
+            second={data.sufficiency.second_opinion}
+            onChange={invalidate}
+          />
+          <LogPanel
+            logs={data.sufficiency.logs}
+            title={data.sufficiency.decided_by ? "First judge's verdict" : "Sufficiency verdict"}
+          />
         </StageCard>
 
         {/* Edge cases */}
@@ -1214,6 +1232,15 @@ function SubmissionDetail() {
             Also probe the cases marked covered (checks the judge&apos;s &quot;covered&quot;
             verdicts; about doubles the run time)
           </label>
+          <SecondOpinionPanel
+            id={id}
+            kind="edge_cases"
+            status={data.edge_cases.status}
+            firstStatus={data.edge_cases.first_status}
+            decidedBy={data.edge_cases.decided_by}
+            second={data.edge_cases.second_opinion}
+            onChange={invalidate}
+          />
           <EdgeCasesView logs={data.edge_cases.logs} />
         </StageCard>
 
@@ -1287,6 +1314,15 @@ function SubmissionDetail() {
               disabledReason="Build the image and get an Oracle pass first"
             />
           </div>
+          <SecondOpinionPanel
+            id={id}
+            kind="weak_probe"
+            status={data.weak_probe.status}
+            firstStatus={data.weak_probe.first_status}
+            decidedBy={data.weak_probe.decided_by}
+            second={data.weak_probe.second_opinion}
+            onChange={invalidate}
+          />
           <VariantProbeView logs={data.weak_probe.logs} />
         </StageCard>
 
@@ -3677,7 +3713,9 @@ function RubricCheckView({ logs }: { logs?: string }) {
               {r.summary && <p className="mt-1 whitespace-pre-wrap">{r.summary}</p>}
               <ul className="mt-2 space-y-1.5">
                 {Object.entries(r.checks).map(([name, c]) => {
-                  const warning = c.outcome === "fail" && !!warningCriteria?.includes(name);
+                  const platformNote = parsed.summary?.platform_notes?.[name];
+                  const warning =
+                    c.outcome === "fail" && (!!platformNote || !!warningCriteria?.includes(name));
                   return (
                     <li key={name} className="text-xs">
                       <span
@@ -3694,6 +3732,11 @@ function RubricCheckView({ logs }: { logs?: string }) {
                         {name}: {warning ? "warning (non-blocking)" : c.outcome}
                       </span>
                       <span className="text-muted-foreground">{c.explanation}</span>
+                      {platformNote && (
+                        <div className="mt-1 text-amber-800 dark:text-amber-300">
+                          {platformNote}
+                        </div>
+                      )}
                     </li>
                   );
                 })}
@@ -4069,6 +4112,17 @@ function TestSummaryBlock({
   );
 }
 
+const AMBER_CARD_KEYS: Record<string, string> = {
+  "TB Static Checks": "tb_static_checks",
+  "Leakage Scan": "leakage_scan",
+  "Answer Exposure": "answer_exposure",
+  "Tier 0: Static Probes": "tier0",
+  "Tier 1: Hinted Agent": "tier1",
+  "Tier 2: Unhinted Agent": "tier2",
+  "Cheat Trial": "cheat_trial",
+  "Run Agent Trials": "agent_trials",
+};
+
 function StageCard({
   title,
   description,
@@ -4087,6 +4141,12 @@ function StageCard({
   const { id } = Route.useParams();
   const { data: cost } = useCost(id);
   const spent = cost?.by_card.find((c) => c.card === title)?.cost_usd;
+  // Some "failed" results show no real problem: those cards say "Needs a look" in amber, with why.
+  const { data: pipeline } = useQuery({
+    queryKey: ["pipeline", id],
+    queryFn: () => api.pipeline(id),
+  });
+  const look = AMBER_CARD_KEYS[title] ? pipeline?.amber[AMBER_CARD_KEYS[title]] : undefined;
   return (
     <div
       className={`flex flex-col gap-3 rounded-lg border border-border bg-card p-4${wide ? " md:col-span-2" : ""}`}
@@ -4111,9 +4171,19 @@ function StageCard({
               reward {reward}
             </span>
           )}
-          <StatusBadge status={status} />
+          {look && status !== "running" && status !== "pending" ? (
+            <span
+              className="rounded-full border border-amber-500/40 bg-amber-500/10 px-2.5 py-0.5 text-xs font-medium text-amber-700 dark:text-amber-400"
+              title={look}
+            >
+              Needs a look
+            </span>
+          ) : (
+            <StatusBadge status={status} />
+          )}
         </div>
       </div>
+      {look && <p className="text-xs text-amber-700 dark:text-amber-400">{look}</p>}
       {children}
     </div>
   );

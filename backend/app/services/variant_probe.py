@@ -239,3 +239,87 @@ def apply_edits(copy_root: Path, edits: list[dict], solution: str | None = None)
             return unused
         target.write_text(text.replace(edit["find"], edit["replace"], 1))
     return None
+
+
+REVIEW_PROMPT = """A grader gave full marks to a deliberately changed copy of a task's reference solution. The \
+change was meant to break a rule of the task. Your job is to decide whether it really does.
+
+You see AGENT-VISIBLE material (instruction.md and environment/: everything the person solving the task is told), \
+the reference solution, and the changes. Judge each change ONLY against the AGENT-VISIBLE material:
+- "violation": with the change, the solution no longer does something that material requires (so the grader \
+should have failed it: a real gap). Quote the sentence that requires it.
+- "allowed": the changed solution still satisfies everything that material requires, for example because the \
+material says the case may happen or leaves it free (so scoring full marks was right: a false alarm). Quote the \
+sentence that shows it.
+Think about what really happens when the changed code runs, not what the change's description claims. Quotes must \
+be copied exactly from the AGENT-VISIBLE material.
+
+Respond with ONLY JSON: {"reviews": [{"index": 0, "verdict": "violation" or "allowed", "quote": "...", \
+"reason": "two sentences"}]}"""
+
+
+async def review_slipped(task_root: Path, variants: list[dict], client) -> list[dict]:
+    """One entry per slipped variant, in order: verdict "violation" (the grader missed a real break), "allowed"
+    (the change breaks nothing the agent is told, so a false alarm) or "unclear". A verdict whose quote is not in
+    the agent-visible material, or that the model did not give, is "unclear": it never clears a finding."""
+    instruction = (task_root / "instruction.md").read_text(errors="replace")
+    environment = read_text_files(task_root / "environment") if (task_root / "environment").is_dir() else ""
+    solution = read_text_files(task_root / "solution") if (task_root / "solution").is_dir() else ""
+    changes = [
+        {
+            "index": i,
+            "solution": v.get("solution"),
+            "claimed_effect": v.get("description"),
+            "claimed_rule": v.get("instruction_quote"),
+            "edits": v.get("edits"),
+        }
+        for i, v in enumerate(variants)
+    ]
+    response = await client.complete(
+        [
+            Message(role="system", content=REVIEW_PROMPT),
+            Message(
+                role="user",
+                content=(
+                    f"=== AGENT-VISIBLE: instruction.md ===\n{instruction}\n\n"
+                    f"=== AGENT-VISIBLE: environment/ ===\n{environment}\n\n"
+                    f"=== REFERENCE SOLUTION ===\n{solution}\n\n"
+                    f"=== CHANGES THAT STILL SCORED FULL MARKS ===\n{json.dumps(changes, indent=1)}"
+                ),
+            ),
+        ],
+        tools=[],
+    )
+    match = re.search(r"\{.*\}", response.text or "", re.DOTALL)
+    try:
+        data = json.loads(match.group(0)) if match else {}
+    except ValueError:
+        data = {}
+    by_index = {}
+    for raw in (data.get("reviews") if isinstance(data, dict) else None) or []:
+        if isinstance(raw, dict) and isinstance(raw.get("index"), int):
+            by_index[raw["index"]] = raw
+    # compare quotes without Markdown emphasis and code ticks, which a model often drops when copying
+    plain = lambda text: _norm(re.sub(r"[`*_]", "", text))
+    visible = plain(instruction + "\n" + environment)
+    out = []
+    for i, variant in enumerate(variants):
+        raw = by_index.get(i) or {}
+        verdict = raw.get("verdict")
+        quote = str(raw.get("quote") or "")
+        reason = str(raw.get("reason") or "")[:600]
+        if verdict not in ("violation", "allowed"):
+            verdict, reason = "unclear", reason or "the model gave no verdict for this change"
+        elif not quote.strip() or plain(quote) not in visible:
+            reason = f"the model said \"{verdict}\" but its quote is not in the material the agent sees. {reason}"
+            verdict = "unclear"
+        out.append(
+            {
+                "description": variant.get("description"),
+                "solution": variant.get("solution"),
+                "verdict": verdict,
+                "quote": quote[:500],
+                "reason": reason,
+            }
+        )
+    return out

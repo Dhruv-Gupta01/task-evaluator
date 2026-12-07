@@ -135,3 +135,34 @@ def test_the_probe_image_is_built_from_what_harbor_uploads(tmp_path, monkeypatch
     with pytest.raises(RuntimeError):
         worker_probe.run_worker_probe(tmp_path)
     assert seen["files"] == ["Dockerfile", "test.sh"]
+
+
+# Which python runs the probe: the one that has Reward Kit. A grader may call `python -m rewardkit`, or run its
+# own script that imports rewardkit (`<python> -I -B /tests/checks.py`), possibly from a separate venv while the
+# image's plain python3 has no Reward Kit (found on collab-editor-desync, 2026-12-01).
+
+def test_python_is_taken_from_a_module_call():
+    assert wp._python_for_rewardkit("cd /tests\n/opt/venv/bin/python -I -m rewardkit /tests\n") == "/opt/venv/bin/python"
+
+
+def test_python_is_taken_from_a_script_under_tests_that_imports_rewardkit(tmp_path):
+    (tmp_path / "checks.py").write_text("import rewardkit as rk\n")
+    test_sh = "cd /tests\n/opt/verifier/bin/python -I -B /tests/checks.py\n"
+    assert wp._python_for_rewardkit(test_sh, tmp_path) == "/opt/verifier/bin/python"
+
+
+def test_a_relative_script_path_is_found_too(tmp_path):
+    (tmp_path / "grade.py").write_text("from rewardkit import Worker\n")
+    assert wp._python_for_rewardkit("cd /tests && python3.13 grade.py\n", tmp_path) == "python3.13"
+
+
+def test_a_script_without_rewardkit_does_not_choose_the_python(tmp_path):
+    (tmp_path / "helper.py").write_text("print('hi')\n")
+    (tmp_path / "checks.py").write_text("import rewardkit\n")
+    test_sh = "/usr/bin/python3 /tests/helper.py\n/opt/verifier/bin/python /tests/checks.py\n"
+    assert wp._python_for_rewardkit(test_sh, tmp_path) == "/opt/verifier/bin/python"
+
+
+def test_no_rewardkit_call_falls_back_to_python3(tmp_path):
+    assert wp._python_for_rewardkit("pytest /tests\n", tmp_path) == "python3"
+    assert wp._python_for_rewardkit("/opt/x/bin/python /tests/missing.py\n", tmp_path) == "python3"

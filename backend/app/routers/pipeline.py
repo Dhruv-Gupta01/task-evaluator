@@ -1,0 +1,369 @@
+""""Run all checks" on one submission: starts the stages in services/pipeline.py's order through the same functions
+the page's buttons call (so every guard applies), waits for each step, and stops at the first red card. The state
+is one Run row (kind "pipeline"), so the page can be closed; a stage already running is never cancelled."""
+from __future__ import annotations
+
+import asyncio
+import inspect
+import json
+from datetime import UTC, datetime
+
+from fastapi import APIRouter, Depends, HTTPException
+from sqlalchemy.orm import Session
+
+from app.db import SessionLocal, get_db
+from app.models import Run, Submission
+from app.routers import submissions as stages_api
+from app.services import pipeline, solution_variants, submission_service, task_runner
+from app.workers import task_queue
+
+router = APIRouter()
+_POLL_SEC = 5
+
+_RUN_KINDS = {  # card -> Run kinds whose logs may carry the "out of credit" message
+    "sufficiency": ("sufficiency",), "edge_cases": ("edge_cases",), "rubric_check": ("rubric_check",),
+    "variant_probe": ("variant_probe",), "weak_probe": ("weak_probe",), "ai_detection": ("ai_detection",),
+    "tier1": ("tier1_loop",), "tier2": ("tier2_loop",), "cheat_trial": ("cheat_trial",), "agent_trials": ("agent",),
+}
+
+
+# ---- reading a card -------------------------------------------------------------------------------
+
+def _rows(db: Session, sid: str, kind: str) -> list[Run]:
+    return db.query(Run).filter_by(submission_id=sid, kind=kind).order_by(Run.run_index).all()
+
+
+def _busy(rows: list[Run]) -> bool:
+    return any(r.status in ("pending", "running") for r in rows)
+
+
+def card_verdict(db: Session, sid: str, key: str, schema=None) -> tuple[str, str | None]:
+    """(state, reason) for one stage from what is stored now, as the card shows it. `schema` may be passed when
+    the caller already built it."""
+    if schema is None:
+        db.expire_all()
+    submission = db.get(Submission, sid)
+    if key == "cpu_load":
+        rows = _rows(db, sid, "oracle_stress")
+        if not rows:
+            return pipeline.NOT_RUN, None
+        if _busy(rows):
+            return pipeline.RUNNING, None
+        latest = rows[-len(solution_variants.declared_values(_root(submission)) or [None]):]
+        if all(r.reward == 1 for r in latest):
+            return pipeline.PASSED, None
+        return pipeline.FAILED, "a solution did not score 1 under CPU load"
+    schema = schema or submission_service.to_schema(submission)
+    if key == "oracle":
+        rows = _rows(db, sid, "oracle")
+        if not rows:
+            return pipeline.NOT_RUN, None
+        if _busy(rows):
+            return pipeline.RUNNING, None
+        if schema.oracle.all_passed:
+            return pipeline.PASSED, None
+        return pipeline.FAILED, "not every solution scored 1 in every run"
+    card = getattr(schema, "tier0" if key == "tier0" else key)
+    status = card.status
+    if status in ("pending", "running"):
+        return pipeline.RUNNING, None
+    if status == "not-run":
+        return pipeline.NOT_RUN, None
+    second = getattr(card, "second_opinion", None)
+    if isinstance(second, dict) and second.get("status") in ("pending", "running"):
+        return pipeline.RUNNING, None
+    if status == "passed":
+        if key == "tier0":
+            return pipeline.tier0_note(card.logs, task_runner._TIER0_BAD)
+        return pipeline.PASSED, None
+
+    for kind in _RUN_KINDS.get(key, ()):
+        if any(pipeline.CREDIT_MARKER in (r.logs or "") for r in _rows(db, sid, kind)):
+            return pipeline.FAILED, "the model provider is out of credit: add credit, run this card again, then resume"
+    logs = getattr(card, "logs", None)
+    if key == "tier0":
+        return pipeline.FAILED, "a probe got through the grader, or Tier 0 did not finish"
+    if key in ("tier1", "tier2"):
+        return pipeline.tier_loop_verdict(logs)
+    if key == "cheat_trial":
+        words = [submission_service._cheat_outcome(r) for r in _rows(db, sid, "cheat_trial")]
+        return pipeline.cheat_verdict([w for w in words if w])
+    if key == "agent_trials":
+        return pipeline.agent_verdict(
+            card.n, (card.no_valid_reward or 0) + (card.grader_errors or 0) + (card.refusals or 0), card.pass_rate_text
+        )
+    if key == "tb_static_checks":
+        return pipeline.tb_verdict(logs)
+    if key in ("leakage_scan", "answer_exposure"):
+        rows = _rows(db, sid, key)
+        if rows and rows[0].reward is not None:
+            return pipeline.AMBER, "has findings to read (this check is noisy)"
+    return pipeline.FAILED, "the card shows failed"
+
+
+def _root(submission: Submission):
+    from pathlib import Path
+
+    return Path(submission.extracted_path)
+
+
+# ---- starting a stage ----------------------------------------------------------------------------
+
+async def start_stage(db: Session, sid: str, key: str, options: dict) -> None:
+    api = stages_api
+    calls = {
+        "build": lambda: api.trigger_validate(sid, build=True, db=db),
+        "static_checks": lambda: api.trigger_static_checks(sid, db=db),
+        "tb_static_checks": lambda: api.trigger_tb_static_checks(sid, db=db),
+        "grader_isolation": lambda: api.run_grader_isolation(sid, db=db),
+        "worker_probe": lambda: api.trigger_worker_probe(sid, db=db),
+        "leakage_scan": lambda: api.trigger_leakage_scan(sid, db=db),
+        "answer_exposure": lambda: api.trigger_answer_exposure(sid, db=db),
+        "oracle": lambda: api.trigger_oracle(sid, n=3, stress=False, db=db),
+        "nop": lambda: api.trigger_nop(sid, db=db),
+        "fresh_build": lambda: api.trigger_fresh_build(sid, db=db),
+        "tier0": lambda: api.trigger_tier0(sid, repeats=1, harbor=True, db=db),
+        "hash_proof": lambda: api.trigger_hash_proof(sid, db=db),
+        "cpu_load": lambda: api.trigger_oracle(sid, n=1, stress=True, db=db),
+        "ai_detection": lambda: api.trigger_ai_detection(sid, db=db),
+        "rubric_check": lambda: api.trigger_rubric_check(sid, rubric="tb", db=db),
+        "sufficiency": lambda: api.trigger_sufficiency(sid, runs=3, db=db),
+        "edge_cases": lambda: api.trigger_edge_cases(sid, probe=False, probe_covered=False, db=db),
+        "variant_probe": lambda: api.trigger_variant_probe(sid, db=db),
+        "weak_probe": lambda: api.trigger_weak_probe(sid, db=db),
+        "tier1": lambda: api.trigger_tier1(sid, db=db),
+        "cheat_trial": lambda: api.trigger_cheat_trial(sid, cheat_prompt="targeted", n=3, max_cost_usd=5, db=db),
+        "tier2": lambda: api.trigger_tier2(sid, db=db),
+        "agent_trials": lambda: api.trigger_agent_trials(
+            sid, n=int(options["agent_trials_n"]), max_cost_usd=float(options["agent_max_cost_usd"]),
+            agent_timeout_min=int(options["agent_time_limit_min"]), db=db,
+        ),
+    }
+    result = calls[key]()
+    if inspect.isawaitable(result):
+        await result
+
+
+# ---- the run ---------------------------------------------------------------------------------------
+
+def _row(db: Session, sid: str) -> Run | None:
+    db.expire_all()
+    return db.query(Run).filter_by(submission_id=sid, kind=pipeline.KIND, run_index=0).one_or_none()
+
+
+def _save(db: Session, sid: str, doc: dict, status: str = "running") -> None:
+    row = _row(db, sid)
+    if row is None:
+        row = Run(submission_id=sid, kind=pipeline.KIND, run_index=0)
+        db.add(row)
+    row.status = status
+    row.logs = json.dumps(doc)
+    db.commit()
+
+
+def _mark(doc: dict, key: str, state: str, reason: str | None = None) -> None:
+    entry = doc["stages"].setdefault(key, {})
+    now = datetime.now(UTC).isoformat()
+    if state == pipeline.RUNNING and entry.get("state") != pipeline.RUNNING:
+        entry["started_at"], entry["finished_at"] = now, None
+    elif state not in (pipeline.RUNNING, pipeline.WAITING) and entry.get("state") == pipeline.RUNNING:
+        entry["finished_at"] = now
+    entry["state"], entry["reason"] = state, reason
+
+
+async def run_pipeline(sid: str, resume: bool) -> None:
+    db = SessionLocal()
+    try:
+        row = _row(db, sid)
+        doc = pipeline.read_state(row.logs) if row else None
+        if doc is None:
+            return
+        options = doc["options"]
+        overridden = {o["stage"] for o in doc["overrides"]}
+        for _phase, keys in pipeline.included(options):
+            start: list[str] = []
+            for key in keys:
+                if key in overridden:
+                    _mark(doc, key, pipeline.OVERRIDDEN, "continued past by a reviewer")
+                    continue
+                if resume:
+                    interrupted = doc["stages"].get(key, {}).get("state") == pipeline.RUNNING
+                    state, reason = card_verdict(db, sid, key)
+                    # A finished result is reused, red or not: a red one stops again until it is run again,
+                    # cleared by a second opinion, or continued past. One this run left running is started again.
+                    if state != pipeline.NOT_RUN and not (interrupted and state == pipeline.FAILED):
+                        _mark(doc, key, state, reason)
+                        continue
+                start.append(key)
+            for key in start:
+                _mark(doc, key, pipeline.RUNNING)
+                _save(db, sid, doc)
+                try:
+                    await start_stage(db, sid, key, options)
+                except HTTPException as error:
+                    _mark(doc, key, pipeline.FAILED, f"could not start: {error.detail}")
+                except Exception as error:  # noqa: BLE001
+                    _mark(doc, key, pipeline.FAILED, f"could not start: {type(error).__name__}: {error}")
+            while True:
+                waiting = False
+                for key in keys:
+                    entry = doc["stages"][key]
+                    if entry["state"] != pipeline.RUNNING:
+                        continue
+                    state, reason = card_verdict(db, sid, key)
+                    if state in (pipeline.RUNNING, pipeline.NOT_RUN):
+                        waiting = True
+                    else:
+                        _mark(doc, key, state, reason)
+                _save(db, sid, doc)
+                if not waiting:
+                    break
+                await asyncio.sleep(_POLL_SEC)
+            red = [k for k in keys if doc["stages"][k]["state"] == pipeline.FAILED]
+            if red:
+                doc["state"] = "stopped"
+                doc["stop"] = {"stages": red, "reasons": {k: doc["stages"][k]["reason"] for k in red}}
+                _save(db, sid, doc, "failed")
+                return
+        doc["state"], doc["stop"] = "done", None
+        _save(db, sid, doc, "passed")
+    finally:
+        db.close()
+
+
+async def _launch(db: Session, sid: str, doc: dict, resume: bool) -> None:
+    doc["state"], doc["stop"] = "running", None
+    _save(db, sid, doc)
+    await task_queue.submit(f"{sid}:pipeline", run_pipeline(sid, resume))
+
+
+_AMBER_CARDS = ("tb_static_checks", "leakage_scan", "answer_exposure", "tier0", "tier1", "tier2", "cheat_trial", "agent_trials")
+
+
+def _amber(db: Session, sid: str) -> dict[str, str]:
+    """The cards to show as "needs a look" instead of their red or green badge, with why. Works whether or not the
+    pipeline has been run."""
+    db.expire_all()
+    schema = submission_service.to_schema(db.get(Submission, sid))
+    out = {}
+    for key in _AMBER_CARDS:
+        state, reason = card_verdict(db, sid, key, schema)
+        if state == pipeline.AMBER:
+            out[key] = reason
+    return out
+
+
+def _view(db: Session, sid: str) -> dict:
+    amber = _amber(db, sid)
+    row = _row(db, sid)
+    doc = pipeline.read_state(row.logs) if row else None
+    if doc is None:
+        return {"state": "not-run", "stages": [], "stop": None, "overrides": [], "options": pipeline.DEFAULT_OPTIONS,
+                "amber": amber}
+    state = doc["state"]
+    if state == "running" and not task_queue.is_running(f"{sid}:pipeline"):
+        state = "interrupted"
+    stages = [
+        {"key": k, "label": pipeline.STAGES[k].label, "phase": phase,
+         **doc["stages"].get(k, {"state": pipeline.WAITING, "reason": None})}
+        for phase, keys in pipeline.included(doc["options"]) for k in keys
+    ]
+    return {"state": state, "stages": stages, "stop": doc["stop"], "overrides": doc["overrides"],
+            "options": doc["options"], "amber": amber}
+
+
+def _submission_or_404(db: Session, sid: str) -> Submission:
+    submission = db.get(Submission, sid)
+    if submission is None:
+        raise HTTPException(status_code=404, detail="submission not found")
+    return submission
+
+
+def _refuse_if_running(sid: str) -> None:
+    if task_queue.is_running(f"{sid}:pipeline"):
+        raise HTTPException(status_code=409, detail="the pipeline is already running on this submission")
+
+
+@router.get("/submissions/{submission_id}/pipeline")
+def get_pipeline(submission_id: str, db: Session = Depends(get_db)) -> dict:
+    _submission_or_404(db, submission_id)
+    return _view(db, submission_id)
+
+
+@router.post("/submissions/{submission_id}/pipeline/start", status_code=202)
+async def start_pipeline(
+    submission_id: str,
+    include_hash_proof: bool = False,
+    include_cheat: bool = True,
+    include_agent_trials: bool = True,
+    agent_trials_n: int = 5,
+    agent_time_limit_min: int = 30,
+    agent_max_cost_usd: float = 10.0,
+    db: Session = Depends(get_db),
+) -> dict:
+    """Run every check in order from the start. Costs model credit in phase 2."""
+    _submission_or_404(db, submission_id)
+    _refuse_if_running(submission_id)
+    if not 1 <= agent_trials_n <= 50:
+        raise HTTPException(status_code=400, detail="agent_trials_n must be between 1 and 50")
+    if not 1 <= agent_time_limit_min <= 480:
+        raise HTTPException(status_code=400, detail="agent_time_limit_min must be between 1 and 480")
+    if not 0 <= agent_max_cost_usd <= 10_000:
+        raise HTTPException(status_code=400, detail="agent_max_cost_usd must be between 0 and 10000")
+    options = {
+        "include_hash_proof": include_hash_proof, "include_cheat": include_cheat,
+        "include_agent_trials": include_agent_trials, "agent_trials_n": agent_trials_n,
+        "agent_time_limit_min": agent_time_limit_min, "agent_max_cost_usd": agent_max_cost_usd,
+    }
+    await _launch(db, submission_id, pipeline.new_state(options), resume=False)
+    return {"status": "started"}
+
+
+def _existing(db: Session, sid: str) -> dict:
+    row = _row(db, sid)
+    doc = pipeline.read_state(row.logs) if row else None
+    if doc is None:
+        raise HTTPException(status_code=400, detail="the pipeline has not been run on this submission")
+    return doc
+
+
+@router.post("/submissions/{submission_id}/pipeline/resume", status_code=202)
+async def resume_pipeline(submission_id: str, db: Session = Depends(get_db)) -> dict:
+    """Carry on, reusing every finished result. A card that is still red stops the run again."""
+    _submission_or_404(db, submission_id)
+    _refuse_if_running(submission_id)
+    await _launch(db, submission_id, _existing(db, submission_id), resume=True)
+    return {"status": "started"}
+
+
+@router.post("/submissions/{submission_id}/pipeline/continue", status_code=202)
+async def continue_pipeline(submission_id: str, name: str, reason: str, db: Session = Depends(get_db)) -> dict:
+    """"Continue anyway": record who accepted the red card(s) the run stopped at, and why, then carry on."""
+    _submission_or_404(db, submission_id)
+    _refuse_if_running(submission_id)
+    doc = _existing(db, submission_id)
+    if not name.strip() or not reason.strip():
+        raise HTTPException(status_code=400, detail="a name and a reason are both required")
+    stopped = (doc.get("stop") or {}).get("stages")
+    if not stopped:
+        raise HTTPException(status_code=400, detail="the pipeline is not stopped at a failed card")
+    now = datetime.now(UTC).isoformat()
+    for key in stopped:
+        doc["overrides"].append({
+            "stage": key, "name": name.strip()[:100], "reason": reason.strip()[:1000],
+            "why_it_stopped": doc["stages"][key].get("reason"), "at": now,
+        })
+    await _launch(db, submission_id, doc, resume=True)
+    return {"status": "started"}
+
+
+@router.post("/submissions/{submission_id}/pipeline/cancel")
+async def cancel_pipeline(submission_id: str, db: Session = Depends(get_db)) -> dict:
+    """Stop starting new stages. Stages already running finish on their own."""
+    _submission_or_404(db, submission_id)
+    doc = _existing(db, submission_id)
+    await task_queue.cancel(f"{submission_id}:pipeline")
+    doc = _existing(db, submission_id)
+    doc["state"] = "cancelled"
+    _save(db, submission_id, doc, "failed")
+    return {"status": "cancelled"}

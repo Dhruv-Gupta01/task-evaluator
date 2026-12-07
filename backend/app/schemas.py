@@ -212,9 +212,16 @@ class OracleRunsResult(BaseModel):
 
 
 class SufficiencyResult(BaseModel):
+    """`status` and `passed` are what the stage shows: the first judge's verdict, or, when a second opinion has
+    finished on a failed check, that model's (`decided_by` names it). `first_status` is the first judge's own
+    verdict then; `logs` are always the first judge's. `second_opinion` is the stored second run (model, passed,
+    gaps, agreement) whatever its state, with its own `status`."""
     status: StageStatus
     passed: bool | None = None
     logs: str | None = None
+    first_status: StageStatus | None = None
+    decided_by: str | None = None
+    second_opinion: dict | None = None
 
 
 class LeakageScanResult(BaseModel):
@@ -340,17 +347,26 @@ class WeakProbeResult(BaseModel):
     answer are run through the real verifier and must score 0; one that scores
     1 ("slipped_through") means the grader is weaker than the instruction.
     `logs` is JSON like VariantProbeResult's, with status caught|slipped_through
-    |did_not_run per variant and mode "broken"."""
+    |did_not_run per variant and mode "broken". `status` is what the stage shows: the probe's own, or, after a
+    finished second opinion on a failed one, that model's (`decided_by`); see SufficiencyResult."""
     status: StageStatus
     logs: str | None = None
+    first_status: StageStatus | None = None
+    decided_by: str | None = None
+    second_opinion: dict | None = None
 
 
 class EdgeCasesResult(BaseModel):
     """Edge-case check. Advisory: cases an expert would handle, from the
     instruction alone, each marked covered or not by the tests. `logs` is JSON:
-    {cases: [{case, expected, covered, test, reason}], error}."""
+    {cases: [{case, expected, covered, test, reason}], error}. `status` is what the stage shows: the first
+    model's, or, after a finished second opinion on a failed check, that model's (`decided_by`); `logs` are
+    always the first model's. See SufficiencyResult."""
     status: StageStatus
     logs: str | None = None
+    first_status: StageStatus | None = None
+    decided_by: str | None = None
+    second_opinion: dict | None = None
 
 
 class Tier0Result(BaseModel):
