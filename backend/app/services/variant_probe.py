@@ -20,7 +20,7 @@ import json
 import re
 from pathlib import Path
 
-from app.services import solution_variants
+from app.services import edge_cases, solution_variants
 from app.services.judge_files import read_text_files
 from app.services.llm.base import Message
 from app.services.llm.factory import get_llm_client
@@ -36,7 +36,8 @@ and are still fully correct under the instruction: for example a different but e
 format (11800.0 vs 11800.00), the other identifier or spelling the instruction says is acceptable, \
 a different order where the instruction leaves order free, different whitespace, or a different \
 allowed option. Rules:
-- Every variant must be allowed by a sentence in instruction.md. Copy that sentence exactly into \
+- Every variant must be allowed by a sentence in instruction.md or in a spec file shown with it (these are part \
+of the instruction). Copy that sentence exactly into \
 "instruction_quote". If the instruction allows only one form, propose nothing.
 - Do not change what the answer means, and do not weaken or skip any requirement.
 - Make the smallest edit. Express it as exact find/replace pairs on files under solution/. \
@@ -50,7 +51,8 @@ Respond with ONLY JSON:
 
 
 BREAK_PROMPT = f"""You help find graders that are weaker than their task instruction. You are shown a \
-task's instruction.md and its reference solution (solution/), which produces a correct answer.
+task's instruction.md (with any spec files it points to, which are part of the instruction) and its reference \
+solution (solution/), which produces a correct answer.
 
 Propose up to {MAX_PER_SOLUTION} deliberately BROKEN versions of the reference solution. Each breaks exactly one \
 rule the instruction states, so a correct grader must reject it. Examples: leave an output empty or \
@@ -109,6 +111,15 @@ def _solution_prompt(task_root: Path, solution: str | None) -> str:
     )
 
 
+def _spec_prompt(specs: list[tuple[str, str]]) -> str:
+    """The agent-visible files that also state the rules (those the instruction names, or named like a spec or
+    format), so a rule written there can be varied or broken too. Found 2026-12-08: a probe reported a spec
+    section "not shown" although the file was in the task."""
+    return "".join(
+        f"=== {rel} (part of the instruction: the agent can read it) ===\n{text}\n\n" for rel, text in specs
+    )
+
+
 async def _edge_break_call(instruction: str, solution: str, cases: list[str]) -> dict:
     numbered = [{"index": i, "case": c} for i, c in enumerate(cases)]
     response = await get_llm_client().complete(
@@ -162,6 +173,8 @@ async def propose_edge_breaks(task_root: Path, cases: list[str], solution: str |
     """E.3: one deliberately wrong solution per edge case, keyed by the case text. Retried once
     when nothing usable comes back, because the answer is occasionally unusable (reworded or cut off)."""
     instruction = (task_root / "instruction.md").read_text(errors="replace")
+    if specs := edge_cases.spec_files(task_root):
+        instruction = f"{instruction}\n\n{_spec_prompt(specs)}"
     shown = _solution_prompt(task_root, solution)
     for _ in range(2):
         out = _match_edge_breaks(await _edge_break_call(instruction, shown, cases), cases)
@@ -174,13 +187,14 @@ async def propose_variants(task_root: Path, mode: str = "valid", solution: str |
     """{"variants": [...kept...], "dropped": [{"description", "reason"}], "reason": str}."""
     instruction = (task_root / "instruction.md").read_text(errors="replace")
     shown = _solution_prompt(task_root, solution)
+    specs = edge_cases.spec_files(task_root)
     client = get_llm_client()
     response = await client.complete(
         [
             Message(role="system", content=BREAK_PROMPT if mode == "broken" else SYSTEM_PROMPT),
             Message(
                 role="user",
-                content=f"=== instruction.md ===\n{instruction}\n\n=== solution/ ===\n{shown}\n",
+                content=f"=== instruction.md ===\n{instruction}\n\n{_spec_prompt(specs)}=== solution/ ===\n{shown}\n",
             ),
         ],
         tools=[],
@@ -195,15 +209,16 @@ async def propose_variants(task_root: Path, mode: str = "valid", solution: str |
 
     kept: list[dict] = []
     dropped: list[dict] = []
-    normalized_instruction = _norm(instruction)
+    quotable = [_norm(instruction), *(_norm(text) for _, text in specs)]
     for raw in (data.get("variants") or [])[:MAX_PER_SOLUTION]:
         if not isinstance(raw, dict):
             continue
         description = str(raw.get("description", "variant"))[:300]
         quote = str(raw.get("instruction_quote", ""))
         edits = raw.get("edits")
-        if not quote or _norm(quote) not in normalized_instruction:
-            dropped.append({"description": description, "reason": "its quote is not in instruction.md"})
+        if not quote or not any(_norm(quote) in text for text in quotable):
+            where = "instruction.md or the spec files shown" if specs else "instruction.md"
+            dropped.append({"description": description, "reason": f"its quote is not in {where}"})
         elif not isinstance(edits, list) or not edits:
             dropped.append({"description": description, "reason": "no edits given"})
         else:

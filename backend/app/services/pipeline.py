@@ -6,7 +6,7 @@ Decided with the user (2026-12-07):
 - any red card stops the run, in either phase: the stages of the current step finish, nothing new starts;
 - a card that is "failed" without showing a real problem is amber instead ("needs a look") and does not stop:
   a Cheat Trial or cheat tier where nothing was really tried,
-  TB Static Checks where nothing failed but a check could not run, Leakage Scan and Answer Exposure findings,
+  TB Static Checks where nothing failed but a check could not run, AI Detection that checked nothing, Leakage Scan and Answer Exposure findings,
   and Agent Trials that ran properly but nobody passed;
 - Tier 0's card itself turns red only on an exploit; when it passes with probes worth reading it is shown amber;
 - running out of model credit is always red, with that reason.

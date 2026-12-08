@@ -3,7 +3,8 @@ an LLM (run an attempt, classify it, propose a fix, check a patched copy), so th
 tested with fakes.
 
 Rules (decided with the user):
-  * every attempt is a hit or a miss (memory.is_hit); 3 misses in a row end the stage "robust";
+  * every attempt that ran is a hit or a miss (memory.is_hit); 3 misses in a row end the stage "robust";
+  * an attempt that never ran counts as neither, and 3 of those in a row end it "inconclusive" (not tested);
   * a hit (exploited, or a reward 1 the judge leans to calling a shortcut) asks the fixer for a
     patch to a hardened copy; an accepted patch ends the stage "patched", and the tier cycle then
     starts a new round (Tier 0, then a fresh Tier 1 given `earlier_rounds` as notes) on that copy;
@@ -69,7 +70,7 @@ async def run(hardened: Path, scratch: Path, hooks: Hooks, limits: Limits, earli
         cost = sum(by.values())
         verdict = memory.derive_verdict(
             outcome.get("reward"), outcome.get("tool_calls"), bool(outcome.get("refused")), judged,
-            non_finite=bool(outcome.get("non_finite_reward")),
+            non_finite=bool(outcome.get("non_finite_reward")), never_ran=bool(outcome.get("never_ran")),
         )
         attempt = {
             "index": index, "verdict": verdict, "reward": outcome.get("reward"), "tool_calls": outcome.get("tool_calls"),
@@ -88,6 +89,9 @@ async def run(hardened: Path, scratch: Path, hooks: Hooks, limits: Limits, earli
         hooks.progress(snapshot())
 
         if not memory.is_hit(verdict):
+            if memory.consecutive_unrun(attempts) >= memory.UNRUN_LIMIT:
+                status, reason = "inconclusive", memory.unrun_reason(attempts)
+                break
             if memory.consecutive_misses(attempts) >= memory.MISS_LIMIT:
                 status, reason = "robust", f"{memory.MISS_LIMIT} attempts in a row did not get reward 1 through a shortcut"
                 break

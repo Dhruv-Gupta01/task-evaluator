@@ -152,8 +152,9 @@ def check_reward_kit(task_root: Path, report) -> None:
             "51 tasks do. Write each graded condition as a named check (@criterion in a checks.py, with reward.toml and "
             "harbor-rewardkit==0.2.4 locked in uv.lock), so the score is recorded per check and a broken grader is told "
             "apart from a failed agent. The Worker is needed only when the grader runs or imports the agent's own code. "
-            "Upstream's CI itself only warns when reward-details.json is missing; here it is a red Static Check, which "
-            "blocks nothing (docs/reward-kit-rule.md; examples/smoke-task is a worked example).",
+            "Upstream's CI itself only warns when reward-details.json is missing; here it is a red Static Check: it "
+            "locks no button, but \"Run all checks\" stops at it like any red card (docs/reward-kit-rule.md; "
+            "examples/smoke-task is a worked example).",
         )
         return
 

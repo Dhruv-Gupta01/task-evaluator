@@ -8,7 +8,7 @@ from app.config import get_settings
 from sqlalchemy.orm import object_session
 
 from app.models import LlmSpend, Run, Submission
-from app.services import ai_audit, ai_judge, cheat_patterns, cost_tables, ctrf_validation, grader_isolation, image_inventory, network_policy, result_rules, second_opinion, solution_variants, verifier_report, versions, web_use
+from app.services import ai_audit, ai_detection, ai_judge, cheat_patterns, cost_tables, ctrf_validation, grader_isolation, image_inventory, network_policy, result_rules, second_opinion, solution_variants, verifier_report, versions, web_use
 from app.services.harbor_runner import CODEX_BAKE_NOTE_MARKER
 from app.services.task_config import TaskConfig
 from app.services.tier2 import memory as tier2_memory
@@ -1552,6 +1552,9 @@ def _ai_detection_line(schema) -> str:
         return "- AI Detection: not run yet"
     line = f"- AI Detection: {ai.status}"
     d = ai.decision
+    skipped = ai_detection.skip_reason(ai.logs)
+    if skipped and not (d and not ai.decision_stale):
+        line = f"- AI Detection: {skipped}"
     if d and not ai.decision_stale:
         line += f" -- {d['ruling']} by {d['adjudicator']} ({d['reason']}); the detector said {ai.detected_status}"
     elif d:

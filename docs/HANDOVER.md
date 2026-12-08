@@ -187,8 +187,8 @@ is written on the host (see section 7). [PLATFORM.md section 15](PLATFORM.md#15-
 - **Tier cycle ("Run all tiers")**: Tier 0 (static probes), Tier 1 (hinted agent plus fixer) and
   Tier 2 (unhinted agent) repeat on the patched task until a round needs no patch (no round
   limit unless one is set; each new round's Tier 1 gets notes on the earlier rounds). Tier 1 is the only tier that edits the task; the upload is never changed and a person
-  reviews the diff. Every attempt is a hit or a miss: honest solves and refusals are labelled but count
-  as misses. Each tier stops after 3 misses in a row; there is no attempt cap. Costs real credits.
+  reviews the diff. Every attempt that ran is a hit or a miss: honest solves and refusals are labelled but count
+  as misses; one that never ran is neither, and 3 in a row end the tier as not tested. Each tier stops after 3 misses in a row; there is no attempt cap. Costs real credits.
 - **Reward Kit**: runs inside the task's own grader; the platform only reads what it leaves behind. Per-check
   results from `reward-details.json`, grader errors (a missing reward file or a Worker setup error is shown as
   a grader error, left out of the pass rate, never a plain 0), a suggested verdict (shown only; it cannot be changed), and a

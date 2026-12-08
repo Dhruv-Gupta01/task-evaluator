@@ -5,6 +5,7 @@ Genuinely optional and off by default in Terminal-Bench's own workflow too
 (no GPTZERO_API_KEY secret wired into their CI); this wrapper runs the
 vendored script exactly as-is, including its own graceful no-op when no key
 is configured, rather than reimplementing any of its logic."""
+import json
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
@@ -27,6 +28,24 @@ class AiDetectionResult:
     skipped: bool
     output: str
     error: str | None = None
+
+
+def skip_reason(logs: str | None) -> str | None:
+    """Why a stored AI Detection result checked nothing, or None when it did check. The vendored script exits 0 for
+    no key and for an API error alike, so such a run is stored "passed"; this is what stops it reading as a pass."""
+    try:
+        doc = json.loads(logs) if logs else None
+    except ValueError:
+        return None
+    if not isinstance(doc, dict) or not doc.get("skipped"):
+        return None
+    output = str(doc.get("output") or "")
+    for line in output.splitlines():
+        if "GPTZero API error" in line:
+            return "not checked: " + line.split("Warning:", 1)[-1].strip()[:200]
+    if "GPTZERO_API_KEY not set" in output:
+        return "not checked: no GPTZERO_API_KEY is set"
+    return "not checked: the detector skipped itself"
 
 
 def run_ai_detection(task_root: Path) -> AiDetectionResult:

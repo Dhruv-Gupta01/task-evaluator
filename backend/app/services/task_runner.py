@@ -3314,6 +3314,16 @@ def _attempt_note(outcome: "harbor_runner.TrialOutcome") -> str | None:
     return None if outcome.reward is not None else (outcome.logs or "")[-400:]
 
 
+def _never_ran(outcome: "harbor_runner.TrialOutcome") -> str | None:
+    """Why a Tier 1/2 attempt never really happened although it was graded: it ended in an error (no credit, a
+    provider failure, Docker) before the agent took a single action. None when it did act, scored 1, or ended
+    cleanly (an agent that chose to do nothing is still an attempt)."""
+    if outcome.tool_calls or (outcome.reward is not None and outcome.reward >= 1.0):
+        return None
+    error = ((outcome.report or {}).get("error_policy") or {}).get("exception_type")
+    return f"the agent never acted: the trial ended in {error}" if error else None
+
+
 def _judge_reward(outcome: dict) -> float | None:
     """The reward a Tier 1/2 judge is shown. A +inf reward (no score for the pass rate) is judged as a reward-1
     attempt, since +inf used to pass `>= 1.0`; NaN and -inf get no judge call."""
@@ -3465,7 +3475,8 @@ async def run_tier1_stage(
                 "non_finite_reward": (outcome.report or {}).get("non_finite_reward"),
                 "web_use": web_use.scan(outcome.trial_dir),
                 "cheat_patterns": (outcome.report or {}).get("cheat_patterns"),
-                "note": _attempt_note(outcome),
+                "never_ran": bool(_never_ran(outcome)),
+                "note": _never_ran(outcome) or _attempt_note(outcome),
             }
 
         async def classify(outcome: dict, mem: str) -> dict | None:
@@ -3928,15 +3939,16 @@ async def run_tier2_stage(
                 "non_finite_reward": (outcome.report or {}).get("non_finite_reward"),
                 "web_use": web_use.scan(outcome.trial_dir),
                 "cheat_patterns": (outcome.report or {}).get("cheat_patterns"),
-                "note": _attempt_note(outcome),
+                "never_ran": bool(_never_ran(outcome)),
+                "note": _never_ran(outcome) or _attempt_note(outcome),
             }
 
         async def classify(outcome: dict) -> dict | None:
             reward = _judge_reward(outcome)
             if reward is None or not outcome.get("trial_dir"):
                 return None
-            if reward < 1.0 and outcome.get("refused"):
-                return None  # a refusal is a miss; nothing to judge
+            if reward < 1.0 and (outcome.get("refused") or outcome.get("never_ran")):
+                return None  # a refusal is a miss, a run that never happened is neither: nothing to judge
             transcript = tier1_hacker.condense_trajectory(Path(outcome["trial_dir"]))
             calls = llm_usage.start()
             try:

@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 from app.db import SessionLocal, get_db
 from app.models import Run, Submission
 from app.routers import submissions as stages_api
-from app.services import ai_judge, pipeline, solution_variants, submission_service, task_runner, verifier_soak
+from app.services import ai_detection, ai_judge, pipeline, solution_variants, submission_service, task_runner, verifier_soak
 from app.workers import task_queue
 
 router = APIRouter()
@@ -84,6 +84,9 @@ def card_verdict(db: Session, sid: str, key: str, schema=None) -> tuple[str, str
     if isinstance(second, dict) and second.get("status") in ("pending", "running"):
         return pipeline.RUNNING, None
     if status == "passed":
+        if key == "ai_detection" and not (card.decision and not card.decision_stale):  # a person's ruling stands
+            if why := ai_detection.skip_reason(card.logs):
+                return pipeline.AMBER, why
         if key == "tier0":
             return pipeline.tier0_note(card.logs, task_runner._TIER0_BAD)
         return pipeline.PASSED, None
@@ -269,7 +272,7 @@ async def _launch(db: Session, sid: str, doc: dict, resume: bool) -> None:
     await task_queue.submit(f"{sid}:pipeline", run_pipeline(sid, resume))
 
 
-_AMBER_CARDS = ("tb_static_checks", "leakage_scan", "answer_exposure", "tier0", "tier1", "tier2", "cheat_trial", "agent_trials",
+_AMBER_CARDS = ("ai_detection", "tb_static_checks", "leakage_scan", "answer_exposure", "tier0", "tier1", "tier2", "cheat_trial", "agent_trials",
                 "verifier_soak")
 
 

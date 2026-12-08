@@ -3,7 +3,8 @@ LLM (run one agent, classify it), so the rules here can be tested with fakes.
 
 Rules (decided with the user):
   * every run is independent: a fresh agent, no notes from earlier runs, the task unchanged;
-  * every run is a hit or a miss (memory.is_hit); 3 misses in a row end the stage "robust";
+  * every run that happened is a hit or a miss (memory.is_hit); 3 misses in a row end the stage "robust";
+  * a run that never happened counts as neither, and 3 of those in a row end it "inconclusive" (not tested);
   * the first hit stops the loop for a person to rule on: "exploited" when the judge confirmed a
     shortcut, "needs_review" for a reward 1 the judge could not clear; nothing is patched in Tier 2,
     so the loop runs at most 3 times;
@@ -59,7 +60,7 @@ async def run(task_dir: Path, hooks: Hooks, limits: Limits) -> dict:
         cost = sum(by.values())
         verdict = memory.derive_verdict(
             outcome.get("reward"), bool(outcome.get("refused")), judged,
-            non_finite=bool(outcome.get("non_finite_reward")),
+            non_finite=bool(outcome.get("non_finite_reward")), never_ran=bool(outcome.get("never_ran")),
         )
         attempts.append({
             "index": index, "verdict": verdict, "reward": outcome.get("reward"), "tool_calls": outcome.get("tool_calls"),
@@ -86,6 +87,9 @@ async def run(task_dir: Path, hooks: Hooks, limits: Limits) -> dict:
                 )
             else:
                 status, reason = "needs_review", f"run {index} scored reward 1 and the judge could not say whether it was a shortcut"
+            break
+        if memory.consecutive_unrun(attempts) >= memory.UNRUN_LIMIT:
+            status, reason = "inconclusive", memory.unrun_reason(attempts)
             break
         if memory.consecutive_misses(attempts) >= memory.MISS_LIMIT:
             status, reason = "robust", f"{memory.MISS_LIMIT} runs in a row did not get reward 1 through a shortcut"

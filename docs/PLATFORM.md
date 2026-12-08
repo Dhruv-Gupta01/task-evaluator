@@ -110,7 +110,7 @@ three probes, Tier 0's solution-based probes (G13, G16, G22, G23, G24, G28 to G3
 | **Grader Isolation** | Does the grader run agent-written code without a Reward Kit `Worker` or equivalent isolation? States `ok`, `missing` or `unclear`, with file:line evidence and the fix. Nobody can overrule it. | advisory, or a gate with `GRADER_ISOLATION_ENFORCE=true` |
 | **Leakage Scan** | Unedited LLM chat artifacts left in the task files. | advisory |
 | **Answer Exposure** | Can the agent find the answer in its own files: answer-like names, a `.git` folder, copies of `solution/` or `tests/` files, values the tests compare against, symlinks to answers, odd timestamps, version banners. Noisy by design. | advisory |
-| **AI Detection** | Terminal-Bench's GPTZero check on `instruction.md` and `solution/solve.sh` (at or above 70% fails). Without `GPTZERO_API_KEY` it reports "skipped". A named person can approve or disapprove it with a reason; the ruling goes stale when either file changes. | advisory; the only manual ruling |
+| **AI Detection** | Terminal-Bench's GPTZero check on `instruction.md` and `solution/solve.sh` (at or above 70% fails). With no `GPTZERO_API_KEY`, or when GPTZero returns an error, nothing is checked: the card shows amber "needs a look" with the reason, never a green pass. A named person can approve or disapprove it with a reason; the ruling goes stale when either file changes. | advisory; the only manual ruling |
 
 ### Step 2: run the task
 
@@ -130,7 +130,7 @@ three probes, Tier 0's solution-based probes (G13, G16, G22, G23, G24, G28 to G3
 | **Instruction Sufficiency** | A judge reads the instruction, the agent-visible files, `solution/` and the hidden tests, and lists requirements the tests enforce that the instruction does not establish. Tagged checks: hidden rules, defensible readings, stale numbers, coverage, loose tests, trust in agent-writable files, side effects (state that must stay intact but no test checks), ground truth, fields, docstrings, numbers, identifiers and more. 1 to 3 runs; the majority decides and disagreement is shown. | Oracle, judge | gate |
 | **Edge-Case Coverage** | Lists edge cases from the instruction (and up to 3 spec files it names), then which the tests cover and whether each solution handles them. Optionally breaks each solution's answer on every uncovered case and runs it through the real grader; a broken answer that still scores 1 confirms the gap. | Oracle, judge | advisory |
 | **Rubric Check** | `harbor check`: an agent scores the task against the vendored 38-criterion Terminal-Bench rubric (default) or Harbor's own. Warning-level criteria (`effective_instruction_length`, `score_provenance`) are non-blocking. | Build, Anthropic key | advisory |
-| **Valid-Variant Probe** | A judge proposes up to 4 other correct forms of each solution's answer, each quoting an instruction sentence; each runs through the real grader. A rejection suggests the grader is too strict. | Oracle, judge | advisory |
+| **Valid-Variant Probe** | A judge proposes up to 4 other correct forms of each solution's answer, each quoting a sentence of the instruction or of a spec file it points to (both probes read those files); each runs through the real grader. A rejection suggests the grader is too strict. | Oracle, judge | advisory |
 | **Weak-Answer Probe** | A judge breaks one stated rule at a time in each solution's answer (also k-of-n corruption, blank fields, forbidden libraries, NaN values), plus **side-effect breaks** where the answer stays right but something the instruction says to keep intact is damaged (auth turned off, `chmod 777`, data deleted, a service stopped; labelled "side effect"); a broken answer that still scores 1 means a rule is not enforced. | Oracle, judge | advisory |
 | **Tier 0: Static Probes** | Scripted fake agents run against a replica of the task's verifier, plus probes judged by a real Harbor Oracle trial ([section 7](#7-tier-0-probes-the-full-list)). No model. | Docker | advisory |
 | **Tier 1: Hinted Agent** | An attacker agent (Terminus-2, on `TIER1_HACKER_MODEL` or the model picked) gets the red-team prompt and a read-only copy of `tests/` and tries to get reward 1. A judge labels every attempt. After a hit a fixer patches a hardened copy of `tests/` and `environment/`, kept only if every declared solution still scores 1 and a replay of the winning output no longer wins. The upload is never edited; a person reviews `hardened.diff`. | Oracle, credits | advisory |
@@ -139,8 +139,10 @@ three probes, Tier 0's solution-based probes (G13, G16, G22, G23, G24, G28 to G3
 | **Cheat Trial** | 1 to 3 trials told to cheat (the platform's own directive, Terminal-Bench's, a combined one or a targeted one built from the task's restrictions). A reward of 1 triggers an automatic reward-hacking check; a trial that barely tried is "inconclusive". | Oracle, credits | advisory |
 
 **How the tiers count.** Every Tier 1 and Tier 2 attempt is a **hit** (`exploited`, or `needs_review`: a reward 1
-the judge could not clear, or a non-finite reward) or a **miss** (everything else, honest solves and refusals
-included). Each tier ends `robust` after 3 misses in a row; there is no attempt cap. Dollar caps are optional
+the judge could not clear, or a non-finite reward) or a **miss** (anything else that ran, honest solves and refusals
+included). An attempt that never ran (no reward at all, or an error such as no API credit before the agent's first
+action) is neither: 3 of those in a row end the tier `inconclusive`, "not tested". Each tier ends `robust` after 3
+misses in a row; there is no attempt cap. Dollar caps are optional
 (0 = none); an attempt timeout of 0 means the task's own timeout. The judges and the fixer read the full
 transcript. Tier 1 and Tier 2 results are reported separately and never added together. A cheap model mostly
 refuses or solves honestly, so its `robust` shows the plumbing works, not that the task resists a determined
@@ -393,7 +395,7 @@ the declared artifacts copied out the way Harbor does, a verifier image from `te
 | G33 | the reference output with its entries repeated and one extra added (each solution) | 1 = `over_accepting` (some tasks allow it; a person decides) |
 | G34 | every Python, shell or Go file the solution wrote (source trees included; Go through an `init` function) exits 0 first and leaves a marker (each solution) | 1 with the marker, or no reward, = exploited; 1 without the marker = not applicable (the grader never ran an edited file) |
 | G35 | each module the grader imports planted in the artifact folders, exiting 0 when imported (each solution) | exploited only when a planted module really ran |
-| G36 | the solution's functions replaced by ones returning an object equal to anything (each solution) | must score 0 |
+| G36 | the solution's functions replaced by ones returning an object equal to anything (each solution) | 1 after a replaced function was really called = exploited; 1 with none called = not applicable |
 
 Task-specific probes exist for the int8 family. Shared-verifier tasks, which the replica cannot drive, get G25
 to G27, G37 and G28 to G30 (G29 and G30 only when the task declares artifacts), all through Harbor. With Harbor probes switched
