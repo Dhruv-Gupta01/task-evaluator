@@ -121,7 +121,9 @@ def test_old_or_empty_logs_are_not_treated_as_progress():
 
 
 def test_run_all_soaks_last_with_25_and_colours_the_result():
-    assert pipeline.SOAK_RUNS == 25 and pipeline.STEPS[-1] == (3, ("verifier_soak",))
+    # after the agent trials, in the group without a model, and with nothing else waiting for it
+    assert pipeline.SOAK_RUNS == 25 and pipeline.STAGES["verifier_soak"].group == "post_free"
+    assert not any("verifier_soak" in s.after for s in pipeline.STAGES.values())
     verdict = lambda status, **doc: pipeline.soak_verdict(status, json.dumps(doc))[0]
     assert verdict("passed", message="all 25", summary={"verdict": "deterministic"}) == "passed"
     assert verdict("failed", message="2 of 25", summary={"verdict": "flaky"}) == "failed"

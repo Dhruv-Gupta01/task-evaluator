@@ -1,33 +1,87 @@
-import { useRef, useState } from "react";
+// The submissions list: one row per task (its newest upload), older uploads folded under it.
+import { useEffect, useMemo, useRef, useState } from "react";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Upload, RefreshCw } from "lucide-react";
-import { api, type SubmissionListItem } from "@/lib/api";
-import { StatusBadge } from "@/components/StatusBadge";
-import { IdeaReviewCard } from "@/components/IdeaReviewCard";
-import { Button } from "@/components/ui/button";
 import { toast } from "sonner";
+
+import { IdeaReviewCard } from "@/components/IdeaReviewCard";
+import { ConsoleButton, FILL, Spinner, StatusGlyph } from "@/components/console/primitives";
+import { api, type StageStatus, type SubmissionListItem } from "@/lib/api";
+import { STATE_WORD, type State } from "@/lib/console/stages";
+import { useConsoleTheme } from "@/lib/console/theme";
+import { cn } from "@/lib/utils";
 
 export const Route = createFileRoute("/")({
   head: () => ({
     meta: [
-      { title: "Submissions — Task Eval Dashboard" },
+      { title: "Submissions — Task Eval" },
       { name: "description", content: "Upload tasks and run evaluation stages." },
-      { property: "og:title", content: "Submissions — Task Eval Dashboard" },
-      {
-        property: "og:description",
-        content: "Upload tasks and run evaluation stages.",
-      },
     ],
   }),
   component: SubmissionsPage,
 });
 
+const COLUMNS: { key: keyof SubmissionListItem; label: string; name: string }[] = [
+  { key: "build_status", label: "Bld", name: "Validate & Build" },
+  { key: "oracle_status", label: "Orc", name: "Oracle" },
+  { key: "nop_status", label: "Nop", name: "Nop" },
+  { key: "sufficiency_status", label: "Suf", name: "Instruction Sufficiency" },
+  { key: "agent_status", label: "Agt", name: "Agent Trials" },
+  { key: "leakage_scan_status", label: "Lk", name: "Leakage Scan" },
+  { key: "review_report_status", label: "Rpt", name: "Review Report" },
+];
+// The five gates; the leakage scan and the report are advisory.
+const GATES = COLUMNS.slice(0, 5);
+const HISTORY = 14;
+
+const TO_STATE: Record<StageStatus, State> = {
+  passed: "pass",
+  failed: "fail",
+  running: "live",
+  pending: "live",
+  "not-run": "idle",
+};
+
+function overall(s: SubmissionListItem): State {
+  const states = COLUMNS.map((c) => TO_STATE[s[c.key] as StageStatus]);
+  if (states.includes("live")) return "live";
+  if (GATES.some((c) => s[c.key] === "failed")) return "fail";
+  if (GATES.every((c) => s[c.key] === "passed")) return "pass";
+  return "idle";
+}
+
+const OVERALL_WORD: Record<State, string> = {
+  pass: "all five gates passed",
+  fail: "a gate failed",
+  live: "running",
+  look: "needs a look",
+  idle: "not every gate has run",
+};
+
+function ago(iso: string, now: number) {
+  const s = Math.max(0, (now - new Date(iso).getTime()) / 1000);
+  if (s < 60) return "just now";
+  if (s < 3600) return `${Math.floor(s / 60)}m ago`;
+  if (s < 86400) return `${Math.floor(s / 3600)}h ago`;
+  if (s < 86400 * 14) return `${Math.floor(s / 86400)}d ago`;
+  return new Date(iso).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+}
+
+interface Task {
+  name: string;
+  uploads: SubmissionListItem[]; // newest first
+}
+
 function SubmissionsPage() {
   const qc = useQueryClient();
   const navigate = useNavigate();
+  const { theme, toggle } = useConsoleTheme();
   const fileRef = useRef<HTMLInputElement>(null);
+  const filterRef = useRef<HTMLInputElement>(null);
   const [dragging, setDragging] = useState(false);
+  const [filter, setFilter] = useState("");
+  const [open, setOpen] = useState<Set<string>>(new Set());
+  const [idea, setIdea] = useState(false);
 
   const { data, isLoading, error, refetch, isFetching } = useQuery({
     queryKey: ["submissions"],
@@ -39,8 +93,8 @@ function SubmissionsPage() {
     mutationFn: (file: File) => api.uploadSubmission(file),
     onSuccess: ({ id }) => {
       toast.success("Uploaded");
-      qc.invalidateQueries({ queryKey: ["submissions"] });
-      navigate({ to: "/submissions/$id", params: { id } });
+      void qc.invalidateQueries({ queryKey: ["submissions"] });
+      void navigate({ to: "/submissions/$id", params: { id } });
     },
     onError: (e: Error) => toast.error(`Upload failed: ${e.message}`),
   });
@@ -49,130 +103,342 @@ function SubmissionsPage() {
     const file = files?.[0];
     if (!file) return;
     if (!file.name.endsWith(".zip")) {
-      toast.error("Please upload a .zip file");
+      toast.error("Upload a .zip file");
       return;
     }
     upload.mutate(file);
   };
 
+  const tasks = useMemo<Task[]>(() => {
+    const by = new Map<string, SubmissionListItem[]>();
+    for (const s of data ?? []) {
+      const name = s.task_name || s.id;
+      by.set(name, [...(by.get(name) ?? []), s]);
+    }
+    return [...by]
+      .map(([name, uploads]) => ({
+        name,
+        uploads: uploads.sort((a, b) => b.uploaded_at.localeCompare(a.uploaded_at)),
+      }))
+      .sort((a, b) => b.uploads[0].uploaded_at.localeCompare(a.uploads[0].uploaded_at));
+  }, [data]);
+
+  const needle = filter.trim().toLowerCase();
+  const shown = needle
+    ? tasks.filter(
+        (t) =>
+          t.name.toLowerCase().includes(needle) || t.uploads.some((u) => u.id.startsWith(needle)),
+      )
+    : tasks;
+  const running = (data ?? []).filter((s) => overall(s) === "live").length;
+
+  // "/" focuses the filter.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "/" || e.metaKey || e.ctrlKey || e.defaultPrevented) return;
+      if (e.target instanceof HTMLElement && e.target.closest("input, textarea")) return;
+      e.preventDefault();
+      filterRef.current?.focus();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  const flip = (name: string) => {
+    const next = new Set(open);
+    if (next.has(name)) next.delete(name);
+    else next.add(name);
+    setOpen(next);
+  };
+  const now = Date.now();
+
   return (
-    <div className="min-h-screen bg-background">
-      <div className="mx-auto max-w-6xl px-6 py-8">
-        <div className="mb-8 flex items-center justify-between">
-          <div>
-            <h1 className="text-2xl font-semibold tracking-tight">Submissions</h1>
-            <p className="text-sm text-muted-foreground">
-              Upload a task zip and run evaluation stages.
-            </p>
-          </div>
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => refetch()}
-            disabled={isFetching}
-          >
-            <RefreshCw className={`mr-2 h-4 w-4 ${isFetching ? "animate-spin" : ""}`} />
-            Refresh
-          </Button>
-        </div>
-
-        <div
-          onDragOver={(e) => {
-            e.preventDefault();
-            setDragging(true);
+    <div
+      className="console relative min-h-screen text-[13px] leading-[1.45]"
+      data-theme={theme}
+      onDragOver={(e) => {
+        e.preventDefault();
+        setDragging(true);
+      }}
+      onDragLeave={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragging(false);
+      }}
+      onDrop={(e) => {
+        e.preventDefault();
+        setDragging(false);
+        handleFiles(e.dataTransfer.files);
+      }}
+    >
+      <header className="sticky top-0 z-10 flex h-12 items-center gap-3 border-b bg-bench px-4">
+        <b className="font-semibold">Submissions</b>
+        <span className="text-xs text-ink-4">
+          {data
+            ? `${tasks.length} tasks · ${data.length} uploads${running ? ` · ${running} running` : ""}`
+            : ""}
+        </span>
+        <span className="flex-1" />
+        <input
+          ref={filterRef}
+          value={filter}
+          onChange={(e) => setFilter(e.target.value)}
+          onKeyDown={(e) => e.key === "Escape" && (setFilter(""), e.currentTarget.blur())}
+          placeholder="Filter tasks   /"
+          aria-label="Filter tasks by name or upload id"
+          className="h-7 w-56 rounded-md border border-rule-strong bg-well px-2.5 text-xs text-ink placeholder:text-ink-4 focus:outline-none focus-visible:border-live"
+        />
+        <ConsoleButton onClick={() => setIdea(!idea)} aria-expanded={idea}>
+          Review an idea
+        </ConsoleButton>
+        <ConsoleButton onClick={toggle}>{theme === "dark" ? "Light" : "Dark"}</ConsoleButton>
+        <input
+          ref={fileRef}
+          type="file"
+          accept=".zip,application/zip"
+          className="hidden"
+          onChange={(e) => {
+            handleFiles(e.target.files);
+            e.target.value = "";
           }}
-          onDragLeave={() => setDragging(false)}
-          onDrop={(e) => {
-            e.preventDefault();
-            setDragging(false);
-            handleFiles(e.dataTransfer.files);
-          }}
-          className={`mb-8 flex flex-col items-center justify-center rounded-lg border-2 border-dashed p-10 transition-colors ${
-            dragging ? "border-primary bg-primary/5" : "border-border"
-          }`}
+        />
+        <button
+          type="button"
+          onClick={() => fileRef.current?.click()}
+          disabled={upload.isPending}
+          className="inline-flex h-7 items-center gap-2 whitespace-nowrap rounded-md bg-ink px-2.5 text-xs font-semibold text-bench active:scale-[0.97] disabled:opacity-60"
         >
-          <Upload className="mb-3 h-8 w-8 text-muted-foreground" />
-          <p className="mb-1 text-sm font-medium">Drop task zip here</p>
-          <p className="mb-4 text-xs text-muted-foreground">
-            or click to browse — .zip containing env/solution/tests/config
-          </p>
-          <input
-            ref={fileRef}
-            type="file"
-            accept=".zip,application/zip"
-            className="hidden"
-            onChange={(e) => handleFiles(e.target.files)}
-          />
-          <Button
-            onClick={() => fileRef.current?.click()}
-            disabled={upload.isPending}
-          >
-            {upload.isPending ? "Uploading…" : "Upload Zip"}
-          </Button>
-        </div>
+          {upload.isPending && <Spinner />}
+          {upload.isPending ? "Uploading" : "Upload zip"}
+        </button>
+      </header>
 
-        <IdeaReviewCard />
-
-        <div className="rounded-lg border border-border">
-          <div className="border-b border-border px-4 py-3 text-sm font-medium">
-            Past submissions
+      <main className="mx-auto max-w-[1180px] px-4 pb-16 pt-5">
+        {idea && (
+          <div className="mb-5 [&>div]:mb-0 [&>div]:bg-plate">
+            <IdeaReviewCard />
           </div>
-          {isLoading ? (
-            <div className="p-8 text-center text-sm text-muted-foreground">
-              Loading…
-            </div>
-          ) : error ? (
-            <div className="p-8 text-center text-sm text-red-600">
-              Failed to load: {(error as Error).message}
-            </div>
-          ) : !data || data.length === 0 ? (
-            <div className="p-8 text-center text-sm text-muted-foreground">
-              No submissions yet.
-            </div>
-          ) : (
-            <div className="divide-y divide-border">
-              {data.map((s) => (
-                <SubmissionRow key={s.id} s={s} />
+        )}
+
+        {isLoading ? (
+          <p className="flex items-center gap-2 py-16 text-ink-3">
+            <Spinner /> Loading submissions
+          </p>
+        ) : error ? (
+          <div className="py-16">
+            <p className="text-fail">Could not load submissions: {(error as Error).message}</p>
+            <ConsoleButton className="mt-3" onClick={() => refetch()} disabled={isFetching}>
+              Try again
+            </ConsoleButton>
+          </div>
+        ) : !tasks.length ? (
+          <button
+            type="button"
+            onClick={() => fileRef.current?.click()}
+            className="w-full rounded-lg border border-dashed border-rule-strong py-16 text-ink-3 hover:text-ink"
+          >
+            No submissions yet. Drop a task zip anywhere on this page, or click to choose one.
+          </button>
+        ) : (
+          <div role="table" aria-label="Submissions by task" className="rounded-lg border bg-plate">
+            <Row head>
+              <span role="columnheader" className="pl-7">
+                Task
+              </span>
+              <span role="columnheader">Upload</span>
+              <span role="columnheader">When</span>
+              {COLUMNS.map((c) => (
+                <span key={c.key} role="columnheader" title={c.name} className="text-center">
+                  {c.label}
+                </span>
               ))}
-            </div>
-          )}
+              <span role="columnheader" title="Every upload of the task, oldest on the left">
+                History
+              </span>
+            </Row>
+            {shown.map((t) => (
+              <TaskRows
+                key={t.name}
+                task={t}
+                open={
+                  open.has(t.name) ||
+                  (needle.length > 0 &&
+                    t.uploads.length > 1 &&
+                    t.uploads.slice(1).some((u) => u.id.startsWith(needle)))
+                }
+                onFlip={() => flip(t.name)}
+                now={now}
+              />
+            ))}
+            {!shown.length && <p className="px-4 py-6 text-ink-3">No task matches “{filter}”.</p>}
+          </div>
+        )}
+        <p className="mt-3 text-xs text-ink-4">
+          Drop a task zip anywhere on this page to upload it. Gates: Build, Oracle, Nop,
+          Sufficiency, Agent Trials; Leakage Scan and Review Report are advisory.
+        </p>
+      </main>
+
+      {dragging && (
+        <div className="pointer-events-none fixed inset-3 z-30 grid place-items-center rounded-xl border-2 border-dashed border-live bg-bench/85 text-sm font-semibold">
+          Drop the task zip to upload it
         </div>
-      </div>
+      )}
     </div>
   );
 }
 
-function SubmissionRow({ s }: { s: SubmissionListItem }) {
+function Row({
+  head,
+  child,
+  className,
+  children,
+  onClick,
+}: {
+  head?: boolean;
+  child?: boolean;
+  className?: string;
+  children: React.ReactNode;
+  onClick?: () => void;
+}) {
   return (
-    <Link
-      to="/submissions/$id"
-      params={{ id: s.id }}
-      className="flex flex-wrap items-center gap-4 px-4 py-3 hover:bg-muted/40"
+    <div
+      role="row"
+      onClick={onClick}
+      className={cn(
+        "grid grid-cols-[minmax(0,1fr)_76px_72px_repeat(7,30px)_148px] items-center gap-x-2 px-3",
+        head
+          ? "h-8 border-b text-[11px] font-medium uppercase tracking-wide text-ink-4"
+          : child
+            ? "h-8 cursor-pointer border-t bg-well text-ink-3 hover:bg-raised"
+            : "h-10 cursor-pointer hover:bg-raised",
+        className,
+      )}
     >
-      <div className="min-w-0 flex-1">
-        <div className="truncate text-sm font-medium">{s.task_name || s.id}</div>
-        <div className="text-xs text-muted-foreground">
-          <span className="font-mono">{s.id.slice(0, 12)}</span> ·{" "}
-          {formatDate(s.uploaded_at)}
-        </div>
-      </div>
-      <div className="flex flex-wrap items-center gap-1.5">
-        <StatusBadge status={s.build_status} label="build" />
-        <StatusBadge status={s.oracle_status} label="oracle" />
-        <StatusBadge status={s.nop_status} label="nop" />
-        <StatusBadge status={s.agent_status} label="agent" />
-        <StatusBadge status={s.sufficiency_status} label="sufficiency" />
-        <StatusBadge status={s.leakage_scan_status} label="leakage" />
-        <StatusBadge status={s.review_report_status} label="report" />
-      </div>
-    </Link>
+      {children}
+    </div>
   );
 }
 
-function formatDate(iso: string) {
-  try {
-    return new Date(iso).toLocaleString();
-  } catch {
-    return iso;
-  }
+function TaskRows({
+  task,
+  open,
+  onFlip,
+  now,
+}: {
+  task: Task;
+  open: boolean;
+  onFlip: () => void;
+  now: number;
+}) {
+  const navigate = useNavigate();
+  const [latest, ...older] = task.uploads;
+  const go = (id: string) => navigate({ to: "/submissions/$id", params: { id } });
+  return (
+    <div role="rowgroup" className="border-b last:border-b-0">
+      <Row onClick={() => go(latest.id)}>
+        <span role="cell" className="flex min-w-0 items-center gap-1">
+          {older.length ? (
+            <button
+              type="button"
+              aria-expanded={open}
+              aria-label={`${open ? "Hide" : "Show"} ${older.length} earlier uploads of ${task.name}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                onFlip();
+              }}
+              className="grid size-6 shrink-0 place-items-center rounded text-ink-4 hover:bg-plate hover:text-ink"
+            >
+              <span className={cn("text-[10px] transition-transform", open && "rotate-90")}>▶</span>
+            </button>
+          ) : (
+            <span className="w-6 shrink-0" />
+          )}
+          <Link
+            to="/submissions/$id"
+            params={{ id: latest.id }}
+            onClick={(e) => e.stopPropagation()}
+            className="truncate font-medium text-ink"
+          >
+            {task.name}
+          </Link>
+          {older.length > 0 && (
+            <span className="shrink-0 text-xs text-ink-4">{task.uploads.length} uploads</span>
+          )}
+        </span>
+        <UploadCells s={latest} now={now} />
+        <History uploads={task.uploads} />
+      </Row>
+      {open &&
+        older.map((u, i) => (
+          <Row key={u.id} child onClick={() => go(u.id)}>
+            <span role="cell" className="truncate pl-7 text-xs">
+              <Link
+                to="/submissions/$id"
+                params={{ id: u.id }}
+                onClick={(e) => e.stopPropagation()}
+                className="hover:text-ink"
+              >
+                Upload {task.uploads.length - 1 - i}
+              </Link>
+            </span>
+            <UploadCells s={u} now={now} />
+            <span role="cell" />
+          </Row>
+        ))}
+    </div>
+  );
+}
+
+function UploadCells({ s, now }: { s: SubmissionListItem; now: number }) {
+  return (
+    <>
+      <span role="cell" className="font-mono text-[11px] text-ink-4" title={s.id}>
+        {s.id.slice(0, 8)}
+      </span>
+      <span
+        role="cell"
+        className="text-xs text-ink-3"
+        title={new Date(s.uploaded_at).toLocaleString()}
+      >
+        {ago(s.uploaded_at, now)}
+      </span>
+      {COLUMNS.map((c) => {
+        const state = TO_STATE[s[c.key] as StageStatus];
+        return (
+          <span
+            key={c.key}
+            role="cell"
+            title={`${c.name}: ${STATE_WORD[state].toLowerCase()}`}
+            className="flex justify-center"
+          >
+            <StatusGlyph state={state} />
+          </span>
+        );
+      })}
+    </>
+  );
+}
+
+function History({ uploads }: { uploads: SubmissionListItem[] }) {
+  const recent = uploads.slice(0, HISTORY).reverse();
+  return (
+    <span role="cell" className="flex items-center gap-[3px]">
+      {uploads.length > HISTORY && (
+        <span className="mr-0.5 text-[10px] text-ink-4">+{uploads.length - HISTORY}</span>
+      )}
+      {recent.map((u, i) => {
+        const state = overall(u);
+        return (
+          <i
+            key={u.id}
+            title={`${u.id.slice(0, 8)} · ${new Date(u.uploaded_at).toLocaleString()} · ${OVERALL_WORD[state]}`}
+            className={cn(
+              "h-3.5 w-1.5 rounded-[1px]",
+              FILL[state],
+              i === recent.length - 1 ? "opacity-100" : "opacity-70",
+            )}
+          />
+        );
+      })}
+    </span>
+  );
 }

@@ -17,28 +17,52 @@ from app.routers import pipeline as api
 from app.services import pipeline, task_runner
 
 
-def keys(options=None):
-    return [k for _, ks in pipeline.included(options or pipeline.DEFAULT_OPTIONS) for k in ks]
+def keys(options=None, groups=pipeline.GROUP_KEYS):
+    return [k for _, ks in pipeline.included(options or pipeline.DEFAULT_OPTIONS, groups) for k in ks]
 
 
-def test_every_non_model_stage_comes_before_every_model_stage():
-    order = keys()
-    last_free = max(order.index(k) for k in order if not pipeline.STAGES[k].uses_model)
-    first_model = min(order.index(k) for k in order if pipeline.STAGES[k].uses_model)
-    assert order[0] == "build" and order[-2:] == ["agent_trials", "verifier_soak"]
-    assert max(order.index(k) for k in order[:-1] if not pipeline.STAGES[k].uses_model) < first_model
-    assert last_free == len(order) - 1  # the soak alone uses no model yet runs last
-    assert order.index("oracle") < order.index("nop") < order.index("cpu_load")
-    assert all(phase == (3 if k == "verifier_soak" else 2 if pipeline.STAGES[k].uses_model else 1)
-               for phase, ks in pipeline.STEPS for k in ks)
+def test_groups_run_free_then_model_before_and_after_the_trials():
+    order = [g for g, _ in pipeline.included(pipeline.DEFAULT_OPTIONS)]
+    assert order == ["pre_free", "pre_model", "agents", "post_free", "post_model"]
+    for group, ks in pipeline.included(pipeline.DEFAULT_OPTIONS):
+        assert all(pipeline.STAGES[k].uses_model == (group in ("pre_model", "agents", "post_model")) for k in ks)
+    assert keys()[0] == "build" and keys()[-1] == "review_report"
+    # a stage only ever waits for stages of its own group
+    for stage in pipeline.STAGES.values():
+        assert all(pipeline.STAGES[k].group == stage.group for k in stage.after), stage.key
+
+
+def test_what_each_stage_waits_for():
+    pre = keys(groups=["pre_free"])
+    assert pipeline.waits_for("build", pre) == []
+    assert pipeline.waits_for("static_checks", pre) == ["build"]
+    assert pipeline.waits_for("nop", pre) == ["oracle"]
+    assert set(pipeline.waits_for("cpu_load", pre)) == set(pre) - {"cpu_load"}
+    model = keys(groups=["pre_model"])
+    assert pipeline.waits_for("tier2", model) == ["tier1"] and pipeline.waits_for("sufficiency", model) == []
+    # an option that removes what a stage waits for does not leave it waiting
+    assert pipeline.waits_for("tier2", ["tier2"]) == []
+
+
+def test_groups_parse_and_must_follow_each_other():
+    assert pipeline.parse_groups("all") == list(pipeline.GROUP_KEYS)
+    assert pipeline.parse_groups("pre_model") == ["pre_model"]
+    assert pipeline.parse_groups("agents,pre_model") == ["pre_model", "agents"]
+    with pytest.raises(ValueError):
+        pipeline.parse_groups("pre_free,agents")
+    with pytest.raises(ValueError):
+        pipeline.parse_groups("everything")
+    assert pipeline.earlier_groups(["agents"]) == ["pre_free", "pre_model"]
 
 
 def test_the_cpu_load_oracle_runs_alone_and_hash_proof_is_off_by_default():
-    assert ("cpu_load",) in [ks for _, ks in pipeline.STEPS]
-    assert "hash_proof" not in keys()
+    assert pipeline.STAGES["cpu_load"].alone
+    assert "hash_proof" not in keys() and "ai_judge_review" not in keys()
+    assert "verifier_soak" in keys(groups=["post_free"])  # always on, after the trials
     assert "hash_proof" in keys({**pipeline.DEFAULT_OPTIONS, "include_hash_proof": True})
     off = keys({**pipeline.DEFAULT_OPTIONS, "include_cheat": False, "include_agent_trials": False})
     assert not {"tier1", "tier2", "cheat_trial", "agent_trials"} & set(off)
+    assert "agents" not in [g for g, _ in pipeline.included({**pipeline.DEFAULT_OPTIONS, "include_agent_trials": False})]
 
 
 def t0(results, **summary):
@@ -83,12 +107,20 @@ def world(tmp_path, monkeypatch):
     started: list[str] = []
 
     async def fake_start(db, sid, key, options):
+        if key in world_refuse:
+            raise HTTPException(status_code=400, detail=world_refuse[key])
+        # every stage it waits for must already have finished when it starts (a red one only when continued past)
+        for dep in pipeline.waits_for(key, [k for _, ks in pipeline.included(options) for k in ks
+                                            if pipeline.STAGES[k].group == pipeline.STAGES[key].group]):
+            assert cards.get(dep, ("not-run",))[0] not in ("not-run", "running"), (key, dep)
         started.append(key)
         cards[key] = outcome.get(key, ("passed", None))
 
+    world_refuse: dict[str, str] = {}
+
     monkeypatch.setattr(api, "start_stage", fake_start)
     monkeypatch.setattr(api, "card_verdict", lambda db, sid, key, schema=None: cards.get(key, ("not-run", None)))
-    return SimpleNamespace(factory=factory, cards=cards, outcome=outcome, started=started)
+    return SimpleNamespace(factory=factory, cards=cards, outcome=outcome, started=started, refuse=world_refuse)
 
 
 def go(world, call, **kwargs):
@@ -108,25 +140,75 @@ def states(view):
     return {s["key"]: s["state"] for s in view["stages"]}
 
 
-def test_a_clean_run_goes_through_every_stage_in_order(world):
+def test_a_clean_run_goes_through_every_stage(world):
     view = go(world, api.start_pipeline)
-    assert view["state"] == "done" and world.started == keys()
+    assert view["state"] == "done", view["stop"]
+    assert sorted(world.started) == sorted(keys())
+    assert world.started.index("oracle") < world.started.index("nop")
+    assert world.started.index("cpu_load") == len(keys(groups=["pre_free"])) - 1  # alone, last of its group
+    assert world.started.index("agent_trials") < world.started.index("regrade") < world.started.index("failure_analysis")
     assert set(states(view).values()) == {"passed"}
+    assert [g["key"] for g in view["groups"]] == list(pipeline.GROUP_KEYS)
 
 
-def test_a_red_card_stops_after_its_step_and_nothing_later_starts(world):
+def test_stages_with_nothing_to_wait_for_start_together(world, monkeypatch):
+    """Static Checks and Oracle both wait only for Build, so both start before either is read as finished."""
+    calls = []
+    monkeypatch.setattr(api, "card_verdict", lambda db, sid, key, schema=None: (
+        ("running", None) if calls.append(key) or calls.count(key) < 2 else world.cards.get(key, ("not-run", None))))
+    go(world, api.start_pipeline, groups="pre_free")
+    started = world.started
+    after_build = started[1:started.index("nop")]
+    assert {"static_checks", "oracle", "fresh_build", "tier0", "worker_probe"} <= set(after_build)
+
+
+def test_a_red_card_stops_new_starts_and_the_rest_of_the_group_finishes(world):
     world.outcome["static_checks"] = ("failed", "1 fail finding")
     view = go(world, api.start_pipeline)
     assert view["state"] == "stopped" and view["stop"]["stages"] == ["static_checks"]
-    # the rest of that step still ran, so every problem in it is visible; nothing after it did
+    # what started with it still finishes, so every problem in it is visible; nothing that waits does not start
     assert {"tb_static_checks", "answer_exposure"} <= set(world.started)
-    assert "oracle" not in world.started and states(view)["oracle"] == "waiting"
+    assert "cpu_load" not in world.started and states(view)["cpu_load"] == "waiting"
+    assert "sufficiency" not in world.started
 
 
-def test_a_red_card_in_the_model_phase_stops_too(world):
+def test_a_red_card_in_a_model_group_stops_too(world):
     world.outcome["sufficiency"] = ("failed", "the card shows failed")
     view = go(world, api.start_pipeline)
-    assert view["state"] == "stopped" and "cpu_load" in world.started and "weak_probe" not in world.started
+    assert view["state"] == "stopped" and "cpu_load" in world.started and "agent_trials" not in world.started
+    assert "tier2" not in world.started or "tier1" in world.started
+
+
+def test_one_group_runs_alone_and_only_after_the_groups_before_it(world):
+    with pytest.raises(HTTPException) as refused:
+        go(world, api.start_pipeline, groups="pre_model")
+    assert refused.value.status_code == 409 and "Validate & Build (not run)" in refused.value.detail
+    view = go(world, api.start_pipeline, groups="pre_free")
+    assert view["state"] == "done" and set(world.started) == set(keys(groups=["pre_free"]))
+    world.started.clear()
+    view = go(world, api.start_pipeline, groups="pre_model")
+    assert view["state"] == "done" and set(world.started) == set(keys(groups=["pre_model"]))
+    # the earlier group still shows, from its cards
+    assert {s["state"] for s in view["groups"][0]["stages"]} == {"passed"} and not view["groups"][0]["in_run"]
+
+
+def test_a_red_card_in_an_earlier_group_blocks_the_next_group(world):
+    world.outcome["nop"] = ("failed", "the do-nothing agent scored 1")
+    go(world, api.start_pipeline, groups="pre_free")
+    with pytest.raises(HTTPException) as refused:
+        go(world, api.start_pipeline, groups="pre_model")
+    assert "Nop (failed)" in refused.value.detail
+    go(world, api.continue_pipeline, name="A. Reviewer", reason="checked by hand")
+    world.started.clear()
+    view = go(world, api.start_pipeline, groups="pre_model")  # the earlier "continue anyway" still holds
+    assert view["state"] == "done" and "sufficiency" in world.started
+
+
+def test_regrade_is_skipped_not_red_when_it_cannot_run(world):
+    world.refuse["regrade"] = "no saved agent trials to re-score in an earlier upload of this task"
+    view = go(world, api.start_pipeline)
+    assert view["state"] == "done" and states(view)["regrade"] == "skipped"
+    assert "failure_analysis" in world.started
 
 
 def test_amber_does_not_stop(world):
@@ -144,6 +226,7 @@ def test_resume_reuses_results_and_stops_again_while_still_red(world):
     world.cards["sufficiency"] = ("passed", None)  # cleared by a second opinion, or run again
     view = go(world, api.resume_pipeline)
     assert view["state"] == "done" and "oracle" not in world.started and "agent_trials" in world.started
+    assert "review_report" in world.started
 
 
 def test_continue_anyway_needs_a_name_and_reason_and_records_them(world):
@@ -178,6 +261,13 @@ def test_a_run_left_running_by_a_restart_shows_as_interrupted(world):
     with world.factory() as db:
         api._save(db, "s1", pipeline.new_state(pipeline.DEFAULT_OPTIONS))
         assert api.get_pipeline("s1", db=db)["state"] == "interrupted"
+
+
+def test_a_run_saved_before_the_groups_still_reads(world):
+    old = {"state": "done", "options": {"include_cheat": True}, "stop": None, "overrides": [],
+           "stages": {"build": {"state": "passed", "reason": None}}}
+    doc = pipeline.read_state(json.dumps(old))
+    assert doc["groups"] == ["pre_free", "pre_model", "agents"] and doc["options"]["agent_trials_n"] == 5
 
 
 def test_every_stage_can_be_started_with_arguments_the_endpoints_accept(monkeypatch):
@@ -281,7 +371,9 @@ def test_agent_trials_use_one_job_and_one_slot_per_trial(tmp_path, monkeypatch):
             s.add(Run(submission_id="s1", kind="agent", run_index=i, status="pending"))
         s.commit()
     monkeypatch.setattr(task_runner, "SessionLocal", factory)
-    monkeypatch.setattr(task_runner.settings, "agent_trials_concurrency", 2)
+    from app.services import container_slots
+
+    monkeypatch.setattr(container_slots, "limit", lambda: 2)
     monkeypatch.setattr(task_runner.settings, "storage_dir", tmp_path / "storage")
     monkeypatch.setattr(task_runner, "_agent_config_error", lambda agent, model=None: None)
     jobs, active, peak = [], 0, 0

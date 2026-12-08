@@ -108,20 +108,16 @@ class Settings(BaseSettings):
     second_agent_model: str = "openai/gpt-6-luna"
     cheap_agent_model: str = "anthropic/claude-haiku-5-5"
     agent_reasoning_effort: str = ""  # e.g. low | medium | high; empty = model default
-    agent_trials_concurrency: int = 1
     # Parallel runs (services/container_slots.py). At most MAX_CONTAINERS task containers run at once across
     # the whole backend: every Harbor job, every Tier 0 probe container and every image build waits for a
     # slot. 1 = the old one-at-a-time behaviour (Docker Desktop on a Mac); 3 suits a 16 GB, 12-thread Linux
     # machine. A new container starts only when MIN_FREE_MEMORY_MB is free (read from /proc/meminfo, so
     # Linux only; 0 = off) and CONTAINER_START_GAP_SEC after the previous start while others are running
-    # (simultaneous starts caused EnvironmentStartTimeoutError).
+    # (simultaneous starts caused EnvironmentStartTimeoutError). The page can save another number
+    # (storage/settings.json), which then wins. Oracle repeats, Tier 0 probes and agent trials all use it.
     max_containers: int = 1
     min_free_memory_mb: int = 5120
     container_start_gap_sec: int = 60
-    # Oracle repeats run in parallel up to MAX_CONTAINERS (never the CPU-load ones, which run alone).
-    oracle_parallel: bool = True
-    # Tier 0 probe workers (each takes a slot). 1 = one probe at a time.
-    tier0_workers: int = 1
     # Hard stop for a hung trial: Harbor can record "agent timed out" and still not return for hours
     # (task 73: a 30-minute attempt held its container for 4 hours). A trial whose grader has not started
     # HUNG_TRIAL_GRACE_SEC after its agent limit plus build and install allowances, or whose grader runs

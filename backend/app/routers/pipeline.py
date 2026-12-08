@@ -1,6 +1,7 @@
-""""Run all checks" on one submission: starts the stages in services/pipeline.py's order through the same functions
-the page's buttons call (so every guard applies), waits for each step, and stops at the first red card. The state
-is one Run row (kind "pipeline"), so the page can be closed; a stage already running is never cancelled."""
+""""Run all checks" on one submission, a group or a few groups at a time: starts the stages of services/pipeline.py
+through the same functions the page's buttons call (so every guard applies), each one as soon as the stages it
+waits for are done, and stops starting new ones at the first red card. The state is one Run row (kind "pipeline"),
+so the page can be closed; a stage already running is never cancelled."""
 from __future__ import annotations
 
 import asyncio
@@ -74,7 +75,9 @@ def card_verdict(db: Session, sid: str, key: str, schema=None) -> tuple[str, str
         if card.status in ("pending", "running"):
             return pipeline.RUNNING, None
         return pipeline.soak_verdict(card.status, card.logs)
-    card = getattr(schema, "tier0" if key == "tier0" else key)
+    card = getattr(schema, key, None)
+    if card is None:
+        return pipeline.NOT_RUN, None
     status = card.status
     if status in ("pending", "running"):
         return pipeline.RUNNING, None
@@ -115,15 +118,15 @@ def card_verdict(db: Session, sid: str, key: str, schema=None) -> tuple[str, str
     return pipeline.FAILED, "the card shows failed"
 
 
-def _adjust_for_judge(db: Session, sid: str, doc: dict) -> None:
-    """Once the zip is unpacked, add the blocking stage to an AI-judged task."""
+def _adjust_for_judge(db: Session, sid: str, doc: dict) -> bool:
+    """Once the zip is unpacked, add the blocking stage to an AI-judged task. True when it was added."""
     db.expire_all()
     submission = db.get(Submission, sid)
     if not submission or not submission.extracted_path:
-        return
+        return False
+    before = doc["options"].get("include_ai_judge_review")
     doc["options"] = pipeline.for_judged_task(doc["options"], ai_judge.is_judged(_root(submission)))
-    wanted = [k for _, ks in pipeline.included(doc["options"]) for k in ks]
-    doc["stages"] = {k: doc["stages"].get(k, {"state": pipeline.WAITING, "reason": None}) for k in wanted}
+    return bool(doc["options"]["include_ai_judge_review"]) and not before
 
 
 def _root(submission: Submission):
@@ -161,6 +164,10 @@ async def start_stage(db: Session, sid: str, key: str, options: dict) -> None:
         "tier2": lambda: api.trigger_tier2(sid, db=db),
         "verifier_soak": lambda: api.trigger_verifier_soak(sid, n=pipeline.SOAK_RUNS, db=db),
         "ai_judge_review": lambda: None,  # nothing to start: detection is read straight from the files
+        "regrade": lambda: api.trigger_regrade(sid, kind="agent", source="previous", classify=False, db=db),
+        "failure_analysis": lambda: api.trigger_failure_analysis(sid, rubric="tb", db=db),
+        "agent_rubric": lambda: api.agent_rubric(sid, db=db),
+        "review_report": lambda: api.trigger_review_report(sid, db=db),
         "agent_trials": lambda: api.trigger_agent_trials(
             sid, n=int(options["agent_trials_n"]), max_cost_usd=float(options["agent_max_cost_usd"]),
             agent_timeout_min=int(options["agent_time_limit_min"]), db=db,
@@ -198,6 +205,37 @@ def _mark(doc: dict, key: str, state: str, reason: str | None = None) -> None:
     entry["state"], entry["reason"] = state, reason
 
 
+async def _start(db: Session, sid: str, doc: dict, key: str, options: dict) -> None:
+    _mark(doc, key, pipeline.RUNNING)
+    _save(db, sid, doc)
+    try:
+        await start_stage(db, sid, key, options)
+    except HTTPException as error:
+        state = pipeline.SKIPPED if pipeline.STAGES[key].skippable else pipeline.FAILED
+        _mark(doc, key, state, f"{'skipped' if state == pipeline.SKIPPED else 'could not start'}: {error.detail}")
+    except Exception as error:  # noqa: BLE001
+        _mark(doc, key, pipeline.FAILED, f"could not start: {type(error).__name__}: {error}")
+
+
+def _earlier_not_done(db: Session, sid: str, groups: list[str], options: dict, overridden: set[str]) -> list[str]:
+    """Stages of the groups before `groups[0]` that have not finished without a red card, as "label (state)"."""
+    earlier = pipeline.earlier_groups(groups)
+    if not earlier:
+        return []
+    db.expire_all()
+    schema = submission_service.to_schema(db.get(Submission, sid))
+    out = []
+    for _group, keys in pipeline.included(options, earlier):
+        for key in keys:
+            if key in overridden:
+                continue
+            state, _ = card_verdict(db, sid, key, schema)
+            if state in pipeline.DONE_STATES or (state == pipeline.NOT_RUN and pipeline.STAGES[key].skippable):
+                continue
+            out.append(f"{pipeline.STAGES[key].label} ({'not run' if state == pipeline.NOT_RUN else state})")
+    return out
+
+
 async def run_pipeline(sid: str, resume: bool) -> None:
     db = SessionLocal()
     try:
@@ -205,21 +243,21 @@ async def run_pipeline(sid: str, resume: bool) -> None:
         doc = pipeline.read_state(row.logs) if row else None
         if doc is None:
             return
-        options = doc["options"]
         overridden = {o["stage"] for o in doc["overrides"]}
-        for _phase, all_keys in pipeline.STEPS:
+        for group in doc["groups"]:
             _adjust_for_judge(db, sid, doc)  # the files exist once Build has run
             options = doc["options"]
-            keys = [k for k in all_keys if pipeline.stage_on(k, options)]
-            if not keys:
-                continue
-            start: list[str] = []
+            keys = dict(pipeline.included(options, [group])).get(group, [])
+            waiting: list[str] = []
             for key in keys:
                 if key in overridden:
                     _mark(doc, key, pipeline.OVERRIDDEN, "continued past by a reviewer")
                     continue
                 if resume:
-                    interrupted = doc["stages"].get(key, {}).get("state") == pipeline.RUNNING
+                    entry = doc["stages"].get(key, {})
+                    interrupted = entry.get("state") == pipeline.RUNNING
+                    if entry.get("state") == pipeline.SKIPPED:
+                        continue
                     state, reason = card_verdict(db, sid, key)
                     # A finished result is reused, red or not: a red one stops again until it is run again,
                     # cleared by a second opinion, or continued past. One this run left running is started again.
@@ -229,31 +267,43 @@ async def run_pipeline(sid: str, resume: bool) -> None:
                     if state != pipeline.NOT_RUN and not (interrupted and state == pipeline.FAILED) and not half_soak:
                         _mark(doc, key, state, reason)
                         continue
-                start.append(key)
-            for key in start:
-                _mark(doc, key, pipeline.RUNNING)
-                _save(db, sid, doc)
-                try:
-                    await start_stage(db, sid, key, options)
-                except HTTPException as error:
-                    _mark(doc, key, pipeline.FAILED, f"could not start: {error.detail}")
-                except Exception as error:  # noqa: BLE001
-                    _mark(doc, key, pipeline.FAILED, f"could not start: {type(error).__name__}: {error}")
+                _mark(doc, key, pipeline.WAITING)
+                waiting.append(key)
+            _save(db, sid, doc)
             while True:
-                waiting = False
-                for key in keys:
-                    entry = doc["stages"][key]
-                    if entry["state"] != pipeline.RUNNING:
-                        continue
+                states = {k: doc["stages"][k]["state"] for k in keys}
+                red = any(s == pipeline.FAILED for s in states.values())
+                if not red:
+                    # every stage whose stages to wait for are done starts now; slots limit the containers
+                    for key in list(waiting):
+                        if all(states[k] in pipeline.DONE_STATES for k in pipeline.waits_for(key, keys)):
+                            waiting.remove(key)
+                            await _start(db, sid, doc, key, options)
+                            states[key] = doc["stages"][key]["state"]
+                if group == "pre_free" and "ai_judge_review" not in keys and _adjust_for_judge(db, sid, doc):
+                    # Build has just shown a model grades this task: add the stage that blocks it
+                    keys.append("ai_judge_review")
+                    _mark(doc, "ai_judge_review", pipeline.WAITING)
+                    waiting.append("ai_judge_review")
+                running = [k for k in keys if doc["stages"][k]["state"] == pipeline.RUNNING]
+                for key in running:
                     state, reason = card_verdict(db, sid, key)
-                    if state in (pipeline.RUNNING, pipeline.NOT_RUN):
-                        waiting = True
-                    else:
+                    if state not in (pipeline.RUNNING, pipeline.NOT_RUN):
                         _mark(doc, key, state, reason)
                 _save(db, sid, doc)
-                if not waiting:
+                still = [k for k in keys if doc["stages"][k]["state"] == pipeline.RUNNING]
+                red = any(doc["stages"][k]["state"] == pipeline.FAILED for k in keys)
+                if not still and (red or not waiting):
                     break
-                await asyncio.sleep(_POLL_SEC)
+                done = {k for k in keys if doc["stages"][k]["state"] in pipeline.DONE_STATES}
+                if not still and not any(set(pipeline.waits_for(k, keys)) <= done for k in waiting):
+                    # nothing running and nothing left can start: say so instead of waiting forever
+                    for key in waiting:
+                        _mark(doc, key, pipeline.FAILED, "could not start: what it waits for did not finish")
+                    waiting.clear()
+                    continue
+                if still:
+                    await asyncio.sleep(_POLL_SEC)
             red = [k for k in keys if doc["stages"][k]["state"] == pipeline.FAILED]
             if red:
                 doc["state"] = "stopped"
@@ -293,19 +343,35 @@ def _view(db: Session, sid: str) -> dict:
     amber = _amber(db, sid)
     row = _row(db, sid)
     doc = pipeline.read_state(row.logs) if row else None
+    options = doc["options"] if doc else pipeline.DEFAULT_OPTIONS
+    in_run = set(doc["groups"]) if doc else set()
+    schema = submission_service.to_schema(db.get(Submission, sid))
+    groups = []
+    for group, label in pipeline.GROUPS:
+        listed = []
+        for key in dict(pipeline.included(options)).get(group, []):
+            entry = (doc or {}).get("stages", {}).get(key) if group in in_run else None
+            if entry is None:
+                # Not part of the last run: show what its card says.
+                state, reason = card_verdict(db, sid, key, schema)
+                entry = {"state": state, "reason": reason if state in (pipeline.AMBER, pipeline.FAILED) else None}
+            stage = pipeline.STAGES[key]
+            listed.append({"key": key, "label": stage.label, "containers": stage.containers,
+                           "after": [pipeline.STAGES[k].label for k in stage.after], "alone": stage.alone, **entry})
+        groups.append({"key": group, "label": label, "in_run": group in in_run, "stages": listed})
+    base = {"groups": groups, "overrides": (doc or {}).get("overrides", []), "options": options, "amber": amber,
+            "run_groups": (doc or {}).get("groups", [])}
     if doc is None:
-        return {"state": "not-run", "stages": [], "stop": None, "overrides": [], "options": pipeline.DEFAULT_OPTIONS,
-                "amber": amber}
+        return {"state": "not-run", "stages": [], "stop": None, **base}
     state = doc["state"]
     if state == "running" and not task_queue.is_running(f"{sid}:pipeline"):
         state = "interrupted"
     stages = [
-        {"key": k, "label": pipeline.STAGES[k].label, "phase": phase,
+        {"key": k, "label": pipeline.STAGES[k].label, "phase": 2 if pipeline.STAGES[k].uses_model else 1,
          **doc["stages"].get(k, {"state": pipeline.WAITING, "reason": None})}
-        for phase, keys in pipeline.included(doc["options"]) for k in keys
+        for _, keys in pipeline.included(doc["options"], doc["groups"]) for k in keys
     ]
-    return {"state": state, "stages": stages, "stop": doc["stop"], "overrides": doc["overrides"],
-            "options": doc["options"], "amber": amber}
+    return {"state": state, "stages": stages, "stop": doc["stop"], **base}
 
 
 def _submission_or_404(db: Session, sid: str) -> Submission:
@@ -329,6 +395,7 @@ def get_pipeline(submission_id: str, db: Session = Depends(get_db)) -> dict:
 @router.post("/submissions/{submission_id}/pipeline/start", status_code=202)
 async def start_pipeline(
     submission_id: str,
+    groups: str = "all",
     include_hash_proof: bool = False,
     include_cheat: bool = True,
     include_agent_trials: bool = True,
@@ -337,9 +404,14 @@ async def start_pipeline(
     agent_max_cost_usd: float = 10.0,
     db: Session = Depends(get_db),
 ) -> dict:
-    """Run every check in order from the start. Costs model credit in phase 2."""
+    """Run one group, a few groups that follow each other, or all five ("all"), from the start. The model groups
+    cost model credit. Refused while an earlier group has a card that is not finished, or red."""
     _submission_or_404(db, submission_id)
     _refuse_if_running(submission_id)
+    try:
+        chosen = pipeline.parse_groups(groups)
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from None
     if not 1 <= agent_trials_n <= 50:
         raise HTTPException(status_code=400, detail="agent_trials_n must be between 1 and 50")
     if not 1 <= agent_time_limit_min <= 480:
@@ -351,7 +423,19 @@ async def start_pipeline(
         "include_agent_trials": include_agent_trials, "agent_trials_n": agent_trials_n,
         "agent_time_limit_min": agent_time_limit_min, "agent_max_cost_usd": agent_max_cost_usd,
     }
-    await _launch(db, submission_id, pipeline.new_state(options), resume=False)
+    row = _row(db, submission_id)
+    old = pipeline.read_state(row.logs) if row else None
+    overrides = (old or {}).get("overrides", [])
+    blocked = _earlier_not_done(db, submission_id, chosen, options, {o["stage"] for o in overrides})
+    if blocked:
+        label = dict(pipeline.GROUPS)[chosen[0]]
+        raise HTTPException(
+            status_code=409,
+            detail=f"{label} waits for the groups before it. Not finished or red: {', '.join(blocked)}",
+        )
+    doc = pipeline.new_state(options, chosen)
+    doc["overrides"] = overrides  # a reviewer's "continue anyway" still holds for this submission
+    await _launch(db, submission_id, doc, resume=False)
     return {"status": "started"}
 
 

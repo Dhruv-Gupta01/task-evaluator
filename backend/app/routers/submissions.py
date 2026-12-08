@@ -13,7 +13,7 @@ from app.config import get_settings
 from app.db import get_db
 from app.models import LlmSpend, Run, Submission
 from app.schemas import SubmissionListItem, SubmissionSchema, UploadResponse
-from app.services import ai_audit, ai_judge, budget, cost_tables, evidence_package, generators, redaction, grader_isolation, pipeline, second_opinion, solution_variants, submission_diff, submission_service, task_runner, verifier_soak, versioning, versions
+from app.services import ai_audit, ai_judge, budget, cost_tables, evidence_package, generators, live_logs, redaction, grader_isolation, pipeline, second_opinion, solution_variants, submission_diff, submission_service, task_runner, verifier_soak, versioning, versions
 from app.services.llm import pricing as llm_pricing
 from app.workers import task_queue
 
@@ -464,11 +464,49 @@ def get_budget(db: Session = Depends(get_db)) -> dict[str, float]:
     }
 
 
+def _submission_dir(submission_id: str, db: Session) -> Path:
+    if db.get(Submission, submission_id) is None:
+        raise HTTPException(status_code=404, detail="submission not found")
+    return settings.storage_dir / "submissions" / submission_id
+
+
+@router.get("/submissions/{submission_id}/live")
+def live_sources(submission_id: str, stage: str, since: float | None = None, db: Session = Depends(get_db)) -> dict:
+    """The log files a stage is writing (newest first) and a line per agent trial: turns, cost so
+    far, last command. `since` (epoch seconds, the stage's start) leaves out older runs' files.
+    Read-only (services/live_logs.py)."""
+    if stage not in live_logs.STAGE_DIRS:
+        return {"stage": stage, "sources": [], "trials": [], "now": None}
+    return live_logs.sources(_submission_dir(submission_id, db), stage, since)
+
+
+@router.get("/submissions/{submission_id}/live/read")
+def live_read(submission_id: str, path: str, offset: int = 0, db: Session = Depends(get_db)) -> dict:
+    """New text of one live log from `offset` (or the whole current text of a rewritten file),
+    with keys redacted. 404 for a path outside the submission's folder, through a symlink, or not
+    a known log name."""
+    result = live_logs.read(_submission_dir(submission_id, db), path, offset)
+    if result is None:
+        raise HTTPException(status_code=404, detail="not a live log of this submission")
+    return result
+
+
 @router.get("/container-slots")
 def get_container_slots() -> dict:
     """How many task containers run now, the limit (MAX_CONTAINERS), waiters and free memory."""
     from app.services import container_slots
 
+    return container_slots.status()
+
+
+@router.put("/container-slots")
+def set_container_slots(max_containers: int) -> dict:
+    """Save how many task containers may run at once on this machine (all submissions together). New starts use
+    it at once; nothing running is stopped."""
+    try:
+        container_slots.set_limit(max_containers)
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from None
     return container_slots.status()
 
 

@@ -1,4 +1,5 @@
 import subprocess
+from pathlib import Path
 
 import docker
 from docker import DockerClient
@@ -47,6 +48,7 @@ def _run_docker_build_cli(
     labels: dict[str, str],
     timeout_sec: float = DEFAULT_BUILD_TIMEOUT_SEC,
     fresh: bool = False,
+    live_log: Path | None = None,
 ) -> tuple[str, str]:
     """Build via the `docker` CLI (BuildKit-enabled by default on modern
     Docker) rather than docker-py's classic client.api.build(), which never
@@ -75,6 +77,8 @@ def _run_docker_build_cli(
     cmd.append(str(context_dir))
 
     env = host_env_for_subprocess({"DOCKER_BUILDKIT": "1"})
+    if live_log is not None:
+        return _build_to_file(cmd, env, tag, timeout_sec, live_log)
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True, env=env, timeout=timeout_sec)
     except subprocess.TimeoutExpired as e:
@@ -91,6 +95,29 @@ def _run_docker_build_cli(
             _truncate(partial) + f"\n\n[build timed out after {timeout_sec}s]"
         )
     log_text = _truncate(proc.stdout + proc.stderr)
+    if proc.returncode != 0:
+        raise DockerBuildError(log_text)
+    return tag, log_text
+
+
+def _build_to_file(cmd: list[str], env: dict, tag: str, timeout_sec: float, live_log: Path) -> tuple[str, str]:
+    """The same build, with its output written to `live_log` as it happens, so the page can show
+    a build in progress (services/live_logs.py). `--progress plain` because BuildKit otherwise
+    draws a terminal display. The file is rewritten by the next build."""
+    cmd = cmd[:2] + ["--progress", "plain"] + cmd[2:]
+    live_log.parent.mkdir(parents=True, exist_ok=True)
+    timed_out = False
+    with open(live_log, "wb") as out:
+        proc = subprocess.Popen(cmd, stdout=out, stderr=subprocess.STDOUT, env=env)
+        try:
+            proc.wait(timeout=timeout_sec)
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            proc.kill()
+            proc.wait()
+    log_text = _truncate(live_log.read_bytes().decode(errors="replace"))
+    if timed_out:
+        raise DockerBuildError(log_text + f"\n\n[build timed out after {timeout_sec}s]")
     if proc.returncode != 0:
         raise DockerBuildError(log_text)
     return tag, log_text
@@ -113,7 +140,14 @@ def build_image(
             labels={CONTAINER_LABEL_KEY: submission_id},
             timeout_sec=timeout_sec,
             fresh=fresh,
+            live_log=live_build_log(submission_id, fresh),
         )
+
+
+def live_build_log(submission_id: str, fresh: bool = False) -> Path:
+    """Where a running build's output goes (read by services/live_logs.py)."""
+    name = "fresh-build.log" if fresh else "build.log"
+    return get_settings().storage_dir / "submissions" / submission_id / "live" / name
 
 
 def remove_image(tag: str) -> None:
