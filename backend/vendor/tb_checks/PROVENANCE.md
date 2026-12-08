@@ -54,8 +54,9 @@ Refreshed on 2026-10-19 from the 2026-09-28 pin (`1dcda87`), which brought in:
   `WARN` lines and exits 0, so its output is shown even when it passes.
 - `check-image-digests.sh`: every `FROM` and compose `image:` must be digest
   pinned. It needs the `dockerfile-pin` CLI (upstream CI installs v1.5.0 from
-  github.com/azu/dockerfile-pin). `uv run python scripts/install_dockerfile_pin.py`
-  puts the same version, checked against its release sha256, in `backend/.tools/bin/`,
+  github.com/azu/dockerfile-pin). The backend installs it at startup when it is
+  missing (`app/services/tools.py`, `AUTO_INSTALL_TOOLS`, default on), and
+  `uv run python scripts/install_dockerfile_pin.py` does the same by hand; both put the same version, checked against its release sha256, in `backend/.tools/bin/`,
   which the checks add to PATH. Without it the check is reported as "not run" and
   the stage as incomplete, never as a pass.
 

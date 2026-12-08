@@ -66,6 +66,9 @@ Files: backend/storage/submissions/{id}/ (zip, extracted task, logs, Harbor outp
   Once the pin is older than `VENDOR_STALE_DAYS` (30) the TB Static Checks and Rubric Check
   cards show an amber reminder. Each check may run for `TB_CHECK_TIMEOUT_SEC` (180 s); one that
   runs out of time is "not run", which leaves the stage incomplete, never passed.
+  `check-image-digests` needs `dockerfile-pin` v1.5.0; the backend downloads it (sha256-checked)
+  into `backend/.tools/bin` at startup when it is missing (`AUTO_INSTALL_TOOLS`, default on), so a
+  fresh checkout needs only a restart with internet. Offline, it is logged and the check stays "not run".
 
 ## 3. Features
 

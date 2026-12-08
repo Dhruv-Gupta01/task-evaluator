@@ -342,7 +342,7 @@ task-changelog; `PROVENANCE.md` lists what each now catches):
 `check-task-package-name`, `check-task-slug`, `check-task-timeout`, `check-test-file-references`,
 `check-test-sh-sanity`, `check-trial-network-fetch`, `check-verifier-tooling-baked`.
 
-`check-image-digests` needs `dockerfile-pin` (install once with `uv run python scripts/install_dockerfile_pin.py`
+`check-image-digests` needs `dockerfile-pin` (the backend installs it at startup when missing, `AUTO_INSTALL_TOOLS`; by hand: `uv run python scripts/install_dockerfile_pin.py`
 from `backend/`). The card shows "N of 29 checks ran"; the stage passes only when all ran and none failed.
 `check_ai_detection.py` from the same commit is the AI Detection stage.
 
@@ -528,7 +528,7 @@ backend after a change.
 | Web and network | `HARBOR_NETWORK_MODE` (keep `public`), `DOCKER_ADD_HOSTS` |
 | Harbor and Docker | `HARBOR_BIN`, `HARBOR_ANALYZE_BIN`, `DOCKER_PLATFORM` |
 | Parallel runs | `MAX_CONTAINERS` (1), `MIN_FREE_MEMORY_MB` (5120), `CONTAINER_START_GAP_SEC` (60), `ORACLE_PARALLEL` (on), `TIER0_WORKERS` (1), `HUNG_TRIAL_GRACE_SEC` (600), `HUNG_TRIAL_BUILD_ALLOWANCE_SEC` (1800), `CHEAT_TRIAL_ATTEMPT_TIMEOUT_SEC` (1800) |
-| Analysis and checks | `ANALYZE_MODEL`, `ANALYZE_TIMEOUT_SEC`, `ANALYZE_TRIAL_TIMEOUT_SEC`, `CHECK_MODEL`, `CHECK_TIMEOUT_SEC`, `CHECK_AGENT_TIMEOUT_SEC`, `CHEAT_TRIAL_TIMEOUT_SEC`, `TB_CHECK_TIMEOUT_SEC`, `VENDOR_STALE_DAYS`, `GPTZERO_API_KEY` |
+| Analysis and checks | `ANALYZE_MODEL`, `ANALYZE_TIMEOUT_SEC`, `ANALYZE_TRIAL_TIMEOUT_SEC`, `CHECK_MODEL`, `CHECK_TIMEOUT_SEC`, `CHECK_AGENT_TIMEOUT_SEC`, `CHEAT_TRIAL_TIMEOUT_SEC`, `TB_CHECK_TIMEOUT_SEC`, `AUTO_INSTALL_TOOLS`, `VENDOR_STALE_DAYS`, `GPTZERO_API_KEY` |
 | Cost | `LLM_BUDGET_USD`, `AGENT_RUN_BUDGET_USD`, `MIN_TRIAL_COST_USD`, `MIN_TRIALS_FOR_RATE` |
 | Second opinion | `SECOND_OPINION_MODEL` (claude-sonnet-5-5), `SECOND_OPINION_REASONING_EFFORT` (medium) |
 | Gates | `GRADER_ISOLATION_ENFORCE` |

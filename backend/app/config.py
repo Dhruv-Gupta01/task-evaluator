@@ -48,6 +48,8 @@ class Settings(BaseSettings):
     # Per-script limit for the vendored TB checks. A check that runs out of time is
     # reported as not run, never as a fail or a pass.
     tb_check_timeout_sec: int = 180
+    # Install dockerfile-pin (check-image-digests) at startup when it is missing (services/tools.py).
+    auto_install_tools: bool = True
 
     # Defaults applied when a task.toml omits a section
     default_cpus: float = 1.0

@@ -7,7 +7,7 @@ from sqlalchemy import text
 from app.config import get_settings
 from app.db import Base, engine
 from app.routers import pipeline, submissions
-from app.services import docker_orchestrator, task_runner
+from app.services import docker_orchestrator, task_runner, tools
 
 settings = get_settings()
 
@@ -42,6 +42,8 @@ async def lifespan(app: FastAPI):
     _add_missing_run_columns()
     docker_orchestrator.reap_orphans()
     task_runner.reset_stuck_rows()
+    if get_settings().auto_install_tools:
+        tools.ensure_in_background()  # dockerfile-pin, if missing; never holds up startup
     yield
 
 
