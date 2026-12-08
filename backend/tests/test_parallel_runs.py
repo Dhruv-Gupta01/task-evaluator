@@ -297,7 +297,6 @@ def test_settings_defaults_keep_the_old_behaviour():
 
     s = Settings(_env_file=None)
     assert s.max_containers == 1
-    assert s.tier0_workers == 1
     assert s.cheat_trial_attempt_timeout_sec == 1800
     assert s.hung_trial_grace_sec == 600
 
@@ -386,3 +385,54 @@ def test_a_refused_cleanup_never_loses_the_jobs_result(tmp_path, monkeypatch):
     monkeypatch.setattr(harbor_runner, "_run_job", fake_run_job)
     monkeypatch.setattr(Path, "unlink", refuse)
     assert asyncio.run(harbor_runner.run_job(task, "oracle", tmp_path / "runs" / "p1", "job-a", 60)) is done
+
+
+def test_the_saved_container_limit_wins_and_survives_a_restart(tmp_path, monkeypatch):
+    monkeypatch.setattr(container_slots.settings, "storage_dir", tmp_path)
+    monkeypatch.setattr(container_slots.settings, "max_containers", 1)
+    container_slots._reset_for_tests()
+    assert container_slots.limit() == 1 and container_slots.status()["saved"] is None
+    container_slots.set_limit(3)
+    assert container_slots.limit() == 3
+    container_slots._saved.clear()  # as after a restart: read from the file again
+    assert container_slots.limit() == 3 and container_slots.status()["saved"] == 3
+    import pytest
+
+    for bad in (0, container_slots.MAX_LIMIT + 1):
+        with pytest.raises(ValueError):
+            container_slots.set_limit(bad)
+    container_slots._reset_for_tests()
+
+
+def test_the_oracle_is_served_before_other_waiters(monkeypatch, tmp_path):
+    monkeypatch.setattr(container_slots.settings, "storage_dir", tmp_path)
+    monkeypatch.setattr(container_slots.settings, "container_start_gap_sec", 0)
+    monkeypatch.setattr(container_slots.settings, "max_containers", 1)
+    container_slots._reset_for_tests()
+    order = []
+
+    async def main():
+        holder = asyncio.Event()
+
+        async def hold():
+            async with container_slots.slots(1):
+                holder.set()
+                await asyncio.sleep(0.05)
+
+        async def want(name, first):
+            if first:
+                container_slots.PRIORITY.set(True)
+            async with container_slots.slots(1):
+                order.append(name)
+
+        monkeypatch.setattr(container_slots, "_POLL_SEC", 0.01)
+        h = asyncio.create_task(hold())
+        await holder.wait()
+        tasks = [asyncio.create_task(want("tier0", False)), asyncio.create_task(want("fresh", False))]
+        await asyncio.sleep(0.01)
+        tasks.append(asyncio.create_task(want("oracle", True)))
+        await asyncio.gather(h, *tasks)
+
+    asyncio.run(main())
+    assert order[0] == "oracle"
+    container_slots._reset_for_tests()

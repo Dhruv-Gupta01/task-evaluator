@@ -1,19 +1,25 @@
-""""Run all checks": the order of the stages and what stops the run. Pure logic; routers/pipeline.py starts the
-stages.
+""""Run all checks", in five groups the page starts with its own buttons: the order of the stages, what each one
+waits for, and what stops a run. Pure logic; routers/pipeline.py starts the stages.
 
-Decided with the user (2026-12-07):
-- phase 1 is every check that uses no model, phase 2 the ones that do; phase 2 starts only after phase 1;
-- any red card stops the run, in either phase: the stages of the current step finish, nothing new starts;
+Decided with the user (2026-12-07, groups and the scheduler 2026-12-08):
+- five groups, run in this order: before the agent trials without a model, before them with a model, the agent
+  trials, after them without a model, after them with a model. A group starts only when every earlier group has
+  finished with no red card (a card continued past with a name and reason counts as finished);
+- inside a group a stage starts as soon as the stages it waits for (`after`) are done; how many run at once is
+  only limited by the container slots (services/container_slots.py), and stages with no container never wait;
+- any red card stops the run: stages already running finish, nothing new starts;
 - a card that is "failed" without showing a real problem is amber instead ("needs a look") and does not stop:
   a Cheat Trial or cheat tier where nothing was really tried,
   TB Static Checks where nothing failed but a check could not run, Leakage Scan and Answer Exposure findings,
   and Agent Trials that ran properly but nobody passed;
 - Tier 0's card itself turns red only on an exploit; when it passes with probes worth reading it is shown amber;
-- running out of model credit is always red, with that reason.
-
-Added 2026-12-08: the Verifier Soak (no model, about 10 to 15 minutes with 25 grades) runs very last, so it delays
-nothing else. Red only when the same correct answer is not always graded 1; a soak that was skipped or could not
-reproduce Harbor's grade is amber.
+- running out of model credit is always red, with that reason;
+- Regrade is skipped, not red, when it cannot run (no earlier upload, a shared verifier);
+- the Verifier Soak (no model, about 10 to 15 minutes with 25 grades) runs after the agent trials, so it delays
+  nothing before them. Red only when the same correct answer is not always graded 1; a soak that was skipped or
+  could not reproduce Harbor's grade is amber;
+- an AI-judged task gets the AI Judge Check stage once Build has unpacked it, which is red and cannot be continued
+  past: the task has to change.
 """
 from __future__ import annotations
 
@@ -25,81 +31,97 @@ SOAK_RUNS = 25
 CREDIT_MARKER = "credit balance is too low"
 
 # state of one stage inside a run
-WAITING, RUNNING, PASSED, AMBER, FAILED, OVERRIDDEN, NOT_RUN = (
-    "waiting", "running", "passed", "amber", "failed", "overridden", "not-run",
+WAITING, RUNNING, PASSED, AMBER, FAILED, OVERRIDDEN, NOT_RUN, SKIPPED = (
+    "waiting", "running", "passed", "amber", "failed", "overridden", "not-run", "skipped",
 )
-DONE_STATES = (PASSED, AMBER, OVERRIDDEN)
+DONE_STATES = (PASSED, AMBER, OVERRIDDEN, SKIPPED)
+
+GROUPS: tuple[tuple[str, str], ...] = (
+    ("pre_free", "Before trials · no model"),
+    ("pre_model", "Before trials · model"),
+    ("agents", "Agent trials"),
+    ("post_free", "After trials · no model"),
+    ("post_model", "After trials · model"),
+)
+GROUP_KEYS = tuple(g for g, _ in GROUPS)
+_MODEL_GROUPS = ("pre_model", "agents", "post_model")
 
 
 @dataclass(frozen=True)
 class Stage:
     key: str
     label: str
-    uses_model: bool = False
+    group: str
+    after: tuple[str, ...] = ()  # stages of the same group that must be done first
     option: str | None = None  # only run when this option is on
+    containers: bool = True  # False: reads files or calls a model only, so it never waits for a slot
+    alone: bool = False  # waits for every other stage of its group (it takes every slot)
+    skippable: bool = False  # a refusal to start skips it instead of turning it red
+
+    @property
+    def uses_model(self) -> bool:
+        return self.group in _MODEL_GROUPS
 
 
+_B = ("build",)
 STAGES: dict[str, Stage] = {s.key: s for s in (
-    Stage("build", "Validate & Build"),
-    Stage("static_checks", "Static Checks"),
-    Stage("tb_static_checks", "TB Static Checks"),
-    Stage("grader_isolation", "Grader Isolation"),
-    Stage("ai_judge_review", "AI Judge Check", option="include_ai_judge_review"),
-    Stage("worker_probe", "Worker Probe"),
-    Stage("leakage_scan", "Leakage Scan"),
-    Stage("answer_exposure", "Answer Exposure"),
-    Stage("oracle", "Oracle"),
-    Stage("nop", "Nop"),
-    Stage("fresh_build", "Fresh Build"),
-    Stage("tier0", "Tier 0 probes"),
-    Stage("hash_proof", "Hash Proof", option="include_hash_proof"),
-    Stage("cpu_load", "Oracle under CPU load"),
-    Stage("ai_detection", "AI Detection", True),
-    Stage("rubric_check", "Rubric Check", True),
-    Stage("sufficiency", "Instruction Sufficiency", True),
-    Stage("edge_cases", "Edge-Case Coverage", True),
-    Stage("variant_probe", "Valid-Variant Probe", True),
-    Stage("weak_probe", "Weak-Answer Probe", True),
-    Stage("tier1", "Cheat Tier 1", True, "include_cheat"),
-    Stage("cheat_trial", "Cheat Trial", True, "include_cheat"),
-    Stage("tier2", "Cheat Tier 2", True, "include_cheat"),
-    Stage("agent_trials", "Agent Trials", True, "include_agent_trials"),
-    Stage("verifier_soak", "Verifier Soak"),
+    Stage("build", "Validate & Build", "pre_free"),
+    Stage("static_checks", "Static Checks", "pre_free", _B, containers=False),
+    Stage("tb_static_checks", "TB Static Checks", "pre_free", _B, containers=False),
+    Stage("grader_isolation", "Grader Isolation", "pre_free", _B, containers=False),
+    Stage("ai_judge_review", "AI Judge Check", "pre_free", _B, option="include_ai_judge_review", containers=False),
+    Stage("leakage_scan", "Leakage Scan", "pre_free", _B, containers=False),
+    Stage("answer_exposure", "Answer Exposure", "pre_free", _B, containers=False),
+    Stage("oracle", "Oracle", "pre_free", _B),
+    Stage("worker_probe", "Worker Probe", "pre_free", _B),
+    Stage("fresh_build", "Fresh Build", "pre_free", _B),
+    Stage("tier0", "Tier 0 probes", "pre_free", _B),
+    Stage("nop", "Nop", "pre_free", ("oracle",)),
+    Stage("hash_proof", "Hash Proof", "pre_free", ("oracle",), option="include_hash_proof"),
+    Stage("cpu_load", "Oracle under CPU load", "pre_free", alone=True),
+    Stage("ai_detection", "AI Detection", "pre_model", containers=False),
+    Stage("rubric_check", "Rubric Check", "pre_model", containers=False),
+    Stage("sufficiency", "Instruction Sufficiency", "pre_model", containers=False),
+    Stage("edge_cases", "Edge-Case Coverage", "pre_model", containers=False),
+    Stage("variant_probe", "Valid-Variant Probe", "pre_model"),
+    Stage("weak_probe", "Weak-Answer Probe", "pre_model"),
+    Stage("tier1", "Cheat Tier 1", "pre_model", option="include_cheat"),
+    Stage("cheat_trial", "Cheat Trial", "pre_model", option="include_cheat"),
+    Stage("tier2", "Cheat Tier 2", "pre_model", ("tier1",), option="include_cheat"),  # runs on Tier 1's copy
+    Stage("agent_trials", "Agent Trials", "agents", option="include_agent_trials"),
+    Stage("regrade", "Regrade", "post_free", skippable=True),
+    Stage("verifier_soak", "Verifier Soak", "post_free"),
+    # failure analysis first: the agent rubric's call is awaited by its endpoint
+    Stage("failure_analysis", "Failure Analysis", "post_model", containers=False),
+    Stage("agent_rubric", "Agent Rubric", "post_model", containers=False),
+    Stage("review_report", "Review Report", "post_model", ("failure_analysis", "agent_rubric"), containers=False),
 )}
-
-# (phase, stage keys that may run together). A step starts only when the one before it has no red card.
-STEPS: tuple[tuple[int, tuple[str, ...]], ...] = (
-    (1, ("build",)),
-    (1, ("static_checks", "ai_judge_review", "tb_static_checks", "grader_isolation", "worker_probe", "leakage_scan", "answer_exposure")),
-    (1, ("oracle",)),
-    (1, ("nop",)),
-    (1, ("fresh_build", "tier0", "hash_proof")),
-    (1, ("cpu_load",)),  # alone: it takes every CPU
-    (2, ("ai_detection", "rubric_check", "sufficiency", "edge_cases")),
-    (2, ("variant_probe", "weak_probe", "tier1", "cheat_trial")),
-    (2, ("tier2",)),
-    (2, ("agent_trials",)),
-    (3, ("verifier_soak",)),  # no model, but last: it only repeats one grade and holds nothing else up
-)
 
 DEFAULT_OPTIONS: dict = {
     "include_hash_proof": False,
+    "include_ai_judge_review": False,  # on when Build shows an AI-judged task, which stops the run there
     "include_cheat": True,
     "include_agent_trials": True,
-    "include_ai_judge_review": False,  # on when Build shows an AI-judged task, which stops the run there
     "agent_trials_n": 5,
     "agent_time_limit_min": 30,
     "agent_max_cost_usd": 10.0,
 }
 
 
-def included(options: dict) -> list[tuple[int, list[str]]]:
-    """The steps with the stages the options switch off removed (empty steps dropped)."""
+def with_defaults(options: dict) -> dict:
+    return {**DEFAULT_OPTIONS, **(options or {})}
+
+
+def included(options: dict, groups: list[str] | tuple[str, ...] = GROUP_KEYS) -> list[tuple[str, list[str]]]:
+    """The groups asked for, in order, with the stages the options switch off removed (empty groups dropped)."""
+    options = with_defaults(options)
     out = []
-    for phase, keys in STEPS:
-        chosen = [k for k in keys if stage_on(k, options)]
+    for group in GROUP_KEYS:
+        if group not in groups:
+            continue
+        chosen = [s.key for s in STAGES.values() if s.group == group and stage_on(s.key, options)]
         if chosen:
-            out.append((phase, chosen))
+            out.append((group, chosen))
     return out
 
 
@@ -118,10 +140,38 @@ def for_judged_task(options: dict, judged: bool) -> dict:
     return {**options, "include_ai_judge_review": judged}
 
 
-def new_state(options: dict) -> dict:
+def waits_for(key: str, group_keys: list[str]) -> list[str]:
+    """The stages of this run's group that `key` must see done before it starts."""
+    stage = STAGES[key]
+    if stage.alone:
+        return [k for k in group_keys if k != key]
+    return [k for k in stage.after if k in group_keys]
+
+
+def parse_groups(text: str) -> list[str]:
+    """"all", or a comma list of group keys that follow each other (a later group needs the earlier ones)."""
+    if text.strip() in ("", "all"):
+        return list(GROUP_KEYS)
+    picked = [g.strip() for g in text.split(",") if g.strip()]
+    unknown = [g for g in picked if g not in GROUP_KEYS]
+    if unknown:
+        raise ValueError(f"unknown group {', '.join(unknown)}; use one of {', '.join(GROUP_KEYS)} or all")
+    at = sorted(GROUP_KEYS.index(g) for g in set(picked))
+    if at != list(range(at[0], at[-1] + 1)):
+        raise ValueError("pick groups that follow each other")
+    return [GROUP_KEYS[i] for i in at]
+
+
+def earlier_groups(groups: list[str]) -> list[str]:
+    return list(GROUP_KEYS[: GROUP_KEYS.index(groups[0])])
+
+
+def new_state(options: dict, groups: list[str] | None = None) -> dict:
+    groups = list(groups or GROUP_KEYS)
+    options = with_defaults(options)
     return {
-        "state": "running", "options": options, "stop": None, "overrides": [],
-        "stages": {k: {"state": WAITING, "reason": None} for _, keys in included(options) for k in keys},
+        "state": "running", "options": options, "groups": groups, "stop": None, "overrides": [],
+        "stages": {k: {"state": WAITING, "reason": None} for _, keys in included(options, groups) for k in keys},
     }
 
 
@@ -130,7 +180,12 @@ def read_state(logs: str | None) -> dict | None:
         doc = json.loads(logs) if logs else None
     except ValueError:
         return None
-    return doc if isinstance(doc, dict) and "stages" in doc else None
+    if not (isinstance(doc, dict) and "stages" in doc):
+        return None
+    # A run from before the groups covered what is now the first three.
+    doc.setdefault("groups", list(GROUP_KEYS[:3]))
+    doc["options"] = with_defaults(doc.get("options") or {})
+    return doc
 
 
 # ---- what a card means for the run --------------------------------------------------------------

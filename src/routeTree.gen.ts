@@ -11,6 +11,8 @@
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as SubmissionsIdRouteImport } from './routes/submissions.$id'
+import { Route as ConsoleIdRouteImport } from './routes/console.$id'
+import { Route as ClassicIdRouteImport } from './routes/classic.$id'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
@@ -22,30 +24,48 @@ const SubmissionsIdRoute = SubmissionsIdRouteImport.update({
   path: '/submissions/$id',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ConsoleIdRoute = ConsoleIdRouteImport.update({
+  id: '/console/$id',
+  path: '/console/$id',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ClassicIdRoute = ClassicIdRouteImport.update({
+  id: '/classic/$id',
+  path: '/classic/$id',
+  getParentRoute: () => rootRouteImport,
+} as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
+  '/classic/$id': typeof ClassicIdRoute
+  '/console/$id': typeof ConsoleIdRoute
   '/submissions/$id': typeof SubmissionsIdRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
+  '/classic/$id': typeof ClassicIdRoute
+  '/console/$id': typeof ConsoleIdRoute
   '/submissions/$id': typeof SubmissionsIdRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
+  '/classic/$id': typeof ClassicIdRoute
+  '/console/$id': typeof ConsoleIdRoute
   '/submissions/$id': typeof SubmissionsIdRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
-  fullPaths: '/' | '/submissions/$id'
+  fullPaths: '/' | '/classic/$id' | '/console/$id' | '/submissions/$id'
   fileRoutesByTo: FileRoutesByTo
-  to: '/' | '/submissions/$id'
-  id: '__root__' | '/' | '/submissions/$id'
+  to: '/' | '/classic/$id' | '/console/$id' | '/submissions/$id'
+  id: '__root__' | '/' | '/classic/$id' | '/console/$id' | '/submissions/$id'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
+  ClassicIdRoute: typeof ClassicIdRoute
+  ConsoleIdRoute: typeof ConsoleIdRoute
   SubmissionsIdRoute: typeof SubmissionsIdRoute
 }
 
@@ -65,11 +85,27 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof SubmissionsIdRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/console/$id': {
+      id: '/console/$id'
+      path: '/console/$id'
+      fullPath: '/console/$id'
+      preLoaderRoute: typeof ConsoleIdRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/classic/$id': {
+      id: '/classic/$id'
+      path: '/classic/$id'
+      fullPath: '/classic/$id'
+      preLoaderRoute: typeof ClassicIdRouteImport
+      parentRoute: typeof rootRouteImport
+    }
   }
 }
 
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
+  ClassicIdRoute: ClassicIdRoute,
+  ConsoleIdRoute: ConsoleIdRoute,
   SubmissionsIdRoute: SubmissionsIdRoute,
 }
 export const routeTree = rootRouteImport

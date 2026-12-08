@@ -4,6 +4,7 @@ import { toast } from "sonner";
 import { api, type PipelineOptions, type PipelineStage } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { RunGroupsPanel } from "@/components/RunGroupsPanel";
 
 const MARK: Record<PipelineStage["state"], { icon: string; tone: string; text: string }> = {
   waiting: { icon: "○", tone: "text-muted-foreground", text: "waiting" },
@@ -13,6 +14,7 @@ const MARK: Record<PipelineStage["state"], { icon: string; tone: string; text: s
   amber: { icon: "!", tone: "text-amber-600 dark:text-amber-400", text: "needs a look" },
   failed: { icon: "✗", tone: "text-red-600 dark:text-red-400", text: "failed" },
   overridden: { icon: "↷", tone: "text-amber-600 dark:text-amber-400", text: "continued past" },
+  skipped: { icon: "–", tone: "text-muted-foreground", text: "skipped" },
 };
 
 const STATE_TEXT = {
@@ -50,7 +52,9 @@ export function PipelinePanel({ id, onChange }: { id: string; onChange: () => vo
   const chosen = options ?? data?.options;
 
   // the stage cards below are a separate query: refresh them whenever a stage changes state
-  const signature = data?.stages.map((s) => s.state).join();
+  const signature = [...(data?.stages ?? []), ...(data?.groups ?? []).flatMap((g) => g.stages)]
+    .map((s) => s.state)
+    .join();
   useEffect(() => {
     onChange();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -73,6 +77,10 @@ export function PipelinePanel({ id, onChange }: { id: string; onChange: () => vo
   });
 
   if (!data || !chosen) return null;
+  // A backend with the five group buttons; the panel below is for an older backend, which would
+  // ignore a group and run everything.
+  if (data.groups)
+    return <RunGroupsPanel id={id} data={{ ...data, groups: data.groups }} onChange={onChange} />;
   const running = data.state === "running";
   const set = (patch: Partial<PipelineOptions>) => setOptions({ ...chosen, ...patch });
   const label = (key: string) => data.stages.find((s) => s.key === key)?.label ?? key;
@@ -83,8 +91,9 @@ export function PipelinePanel({ id, onChange }: { id: string; onChange: () => vo
         <div>
           <h2 className="font-semibold">Run all checks</h2>
           <p className="text-xs text-muted-foreground">
-            Checks without a model first, then the ones that use one, and the Verifier Soak last.
-            The first red check stops the run; amber ones are noted and it carries on.
+            Checks without a model first, then the ones that use one. The first red check stops the
+            run; amber ones are noted and it carries on. (The running backend is older than the
+            group buttons; restart it from this branch to get them.)
           </p>
         </div>
         <div className="text-sm">
@@ -202,7 +211,7 @@ export function PipelinePanel({ id, onChange }: { id: string; onChange: () => vo
       )}
 
       {data.stages.length > 0 && (
-        <div className="grid gap-4 md:grid-cols-2">
+        <div className="grid gap-4 md:grid-cols-3">
           {[1, 2, 3].map((phase) => (
             <div key={phase}>
               <div className="mb-1 text-xs font-medium uppercase text-muted-foreground">

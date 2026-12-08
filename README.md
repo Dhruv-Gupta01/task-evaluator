@@ -173,6 +173,18 @@ below is a sixth gate only when `GRADER_ISOLATION_ENFORCE=true`; by default it i
 everything else is **advisory** and never changes a gate. All of it comes from the task files
 and Harbor's own results, so a finding is a question for a reviewer, not a verdict.
 
+**Pages.** `/` lists the submissions grouped by task; a row opens the run console at `/submissions/<id>`, where
+a running stage shows a Live box (turns, cost so far and last command per agent trial) and "Watch live" follows the
+agent's steps, Harbor's and the grader's output or the Docker build as they are written. The older card layout is at
+`/classic/<id>`.
+
+**Run checks.** On the run console, five buttons run the checks group by group: before trials without a
+model, before trials with one, agent trials, after trials without a model (Re-grade, Verifier Soak) and
+after trials with one (Failure Analysis, Agent Rubric, Review Report), or all five in order. A group starts
+only when the earlier ones finished with no red card; inside a group checks run side by side up to the
+container limit set on the same panel (saved in `backend/storage/settings.json`, wins over
+`MAX_CONTAINERS`). A red card stops new starts. Details in `docs/PLATFORM.md`, "Run checks".
+
 Items marked **(4.1)** are new in the 4.1 branch; the rest came with 4.0.
 
 ### Steps 1 to 3 (before the agent trials)

@@ -74,7 +74,22 @@ declared.
 
 ## 3. How a review runs
 
-The submission page lists the cards in the order a reviewer works, under five headings. Until Validate & Build
+**Pages.** `/` lists submissions as a table, one row per task showing its newest upload (seven status marks and a
+history strip of every upload), older uploads folded under it; drop a zip anywhere on it to upload. `/submissions/{id}`
+is the run console: a stage rail on the left, the chosen stage in the middle (its run options, results and, while it
+runs, a Live box), logs on the right. The older card layout described below is still at `/classic/{id}`, and
+`/console/{id}` links redirect.
+
+**Live logs.** While a stage runs, its Live box lists one line per agent trial (turns, cost so far, the last command,
+or the reward once graded) and a "Watch live" button; the right-hand pane then follows one file as it grows: the
+agent's steps (rewritten each turn), the agent's terminal screen, Harbor's output and job log, the trial log, the
+grader's output, or the Docker build. It shows what the stage is writing under `storage/submissions/{id}/` and changes
+nothing. The build writes its output to `live/build.log` (`live/fresh-build.log` for Fresh Build) as it goes. Only
+known log names are served, never through a symlink or from `artifacts/` or a task copy, and keys are redacted
+(`services/live_logs.py`). Stages without such files (the static checks, the judges, Tier 0's scripted probes run
+outside Harbor) show their result when they finish, as before.
+
+The classic page lists the cards in the order a reviewer works, under five headings. Until Validate & Build
 has unpacked the zip (`files_ready`), every file-based button is greyed out with a reason, and a banner says to
 start there. A button that needs an earlier stage says what it is waiting for.
 
@@ -491,9 +506,23 @@ Not accepted. A task a model grades is detected by plain code (the AI Judge Chec
 
 ---
 
-## Run all checks
+## Run checks (five groups)
 
-One button on the submission page runs every check: first those that use no model (Build, static checks, Oracle, Nop, Fresh Build, Tier 0, the CPU-load Oracle), then those that do (judges, probes, cheat tiers and trial, Agent Trials), and very last the Verifier Soak with 25 grades (no model; about 10 to 15 minutes; red only when the correct answer is not always graded 1, amber when the task cannot be soaked). The first red card stops the run, so the soak does not run after an earlier red until you Resume; amber ones ("needs a look") are noted and it carries on. After a stop: re-run the card or take a second opinion and press Resume, or Continue anyway with a name and reason. `GET /submissions/{id}/pipeline`, `POST .../pipeline/start|resume|continue|cancel`.
+The submission page runs the checks in five groups, each with its own button, in this order:
+
+| Group | Checks (an arrow means "starts after") |
+|---|---|
+| Before trials · no model | Build → Static Checks, TB Static Checks, Grader Isolation, Leakage Scan, Answer Exposure (no container), Oracle, Worker Probe, Fresh Build, Tier 0; Oracle → Nop, Hash Proof (ticked only); the CPU-load Oracle last and alone |
+| Before trials · model | AI Detection, Rubric Check, Sufficiency (3 runs), Edge Cases (no container); Variant and Weak-Answer probes, Tier 1, Cheat Trial (3, targeted, $5); Tier 1 → Tier 2 |
+| Agent trials | Agent Trials (trials, minutes per trial and cost cap set on the panel) |
+| After trials · no model | Re-grade against the previous upload (skipped when there is none), Verifier Soak (25 grades) |
+| After trials · model | Failure Analysis (TB rubric), Agent Rubric; both → Review Report |
+
+Inside a group every check starts as soon as what it needs is done, as many at once as the container limit allows; the Oracle goes to the front of the container queue. A group can start only when every earlier group has finished with no red card (or was continued past); "Run all five" runs them in order. A red card stops new starts (what is running finishes); amber ("needs a look") is noted and the run carries on. After a stop: re-run the card or take a second opinion and press Resume, or Continue anyway with a name and reason (not for the AI Judge Check, which cannot be passed). A Verifier Soak cut off by a restart carries on where it stopped. The page asks before a group that spends model credits.
+
+The container limit is set on the same panel and saved in `storage/settings.json`; it applies to the whole backend (every Harbor job, Tier 0 probe and image build) and overrides `MAX_CONTAINERS`. Oracle repeats, Tier 0 probes and agent trials all use it, so `ORACLE_PARALLEL`, `TIER0_WORKERS` and `AGENT_TRIALS_CONCURRENCY` are gone.
+
+`GET /submissions/{id}/pipeline` (stages by group), `POST .../pipeline/start?groups=<group>|all` (409 while an earlier group is not done), `POST .../pipeline/resume|continue|cancel`, `GET /container-slots`, `PUT /container-slots?max_containers=1..16`.
 
 ---
 
@@ -510,7 +539,7 @@ One button on the submission page runs every check: first those that use no mode
 - **Secrets**: provider keys stay on the host (Terminus-2 and the judges both run there); nothing puts a key inside
   the task container. Trials stored before the switch to Terminus-2 (Codex, Claude Code) may hold a key in their logs.
   Exports redact keys and key-shaped strings; the output scan flags keys an agent left in its output. The raw text in the database is not redacted.
-- **Container limit**: at most `MAX_CONTAINERS` task containers run at once across the backend (Harbor jobs,
+- **Container limit**: at most the saved limit (set on the Run checks panel; else `MAX_CONTAINERS`) task containers run at once across the backend (Harbor jobs,
   Tier 0 probes, image builds); a start also waits for `MIN_FREE_MEMORY_MB` free (Linux) and
   `CONTAINER_START_GAP_SEC` after the previous start. The CPU-load Oracle takes every slot. `GET /container-slots`.
 - **Hung trials**: a trial still in its agent phase well past its agent limit (plus build, install and
@@ -528,11 +557,11 @@ backend after a change.
 |---|---|
 | Database and CORS | `DATABASE_URL`, `CORS_ORIGINS` |
 | Judges | `LLM_PROVIDER`, `LLM_MODEL`, `LLM_REASONING_EFFORT`, `LLM_MAX_OUTPUT_TOKENS`, `LLM_RPM`, provider keys |
-| Agents | `AGENT_MODEL`, `AGENT_REASONING_EFFORT`, `AGENT_TIMEOUT_SEC` (28800 = TB's 8 hours), `AGENT_TRIALS_CONCURRENCY`, `LLM_MAX_ITERS`, `LITELLM_REQUEST_TIMEOUT_SEC` |
+| Agents | `AGENT_MODEL`, `AGENT_REASONING_EFFORT`, `AGENT_TIMEOUT_SEC` (28800 = TB's 8 hours), `LLM_MAX_ITERS`, `LITELLM_REQUEST_TIMEOUT_SEC` |
 | Evidence sets | `SECOND_AGENT_MODEL`, `CHEAP_AGENT_MODEL` |
 | Web and network | `HARBOR_NETWORK_MODE` (keep `public`), `DOCKER_ADD_HOSTS` |
 | Harbor and Docker | `HARBOR_BIN`, `HARBOR_ANALYZE_BIN`, `DOCKER_PLATFORM` |
-| Parallel runs | `MAX_CONTAINERS` (1), `MIN_FREE_MEMORY_MB` (5120), `CONTAINER_START_GAP_SEC` (60), `ORACLE_PARALLEL` (on), `TIER0_WORKERS` (1), `HUNG_TRIAL_GRACE_SEC` (600), `HUNG_TRIAL_BUILD_ALLOWANCE_SEC` (1800), `CHEAT_TRIAL_ATTEMPT_TIMEOUT_SEC` (1800) |
+| Parallel runs | `MAX_CONTAINERS` (1; the limit saved on the page wins), `MIN_FREE_MEMORY_MB` (5120), `CONTAINER_START_GAP_SEC` (60), `HUNG_TRIAL_GRACE_SEC` (600), `HUNG_TRIAL_BUILD_ALLOWANCE_SEC` (1800), `CHEAT_TRIAL_ATTEMPT_TIMEOUT_SEC` (1800) |
 | Analysis and checks | `ANALYZE_MODEL`, `ANALYZE_TIMEOUT_SEC`, `ANALYZE_TRIAL_TIMEOUT_SEC`, `CHECK_MODEL`, `CHECK_TIMEOUT_SEC`, `CHECK_AGENT_TIMEOUT_SEC`, `CHEAT_TRIAL_TIMEOUT_SEC`, `TB_CHECK_TIMEOUT_SEC`, `AUTO_INSTALL_TOOLS`, `VENDOR_STALE_DAYS`, `GPTZERO_API_KEY` |
 | Cost | `LLM_BUDGET_USD`, `AGENT_RUN_BUDGET_USD`, `MIN_TRIAL_COST_USD`, `MIN_TRIALS_FOR_RATE` |
 | Second opinion | `SECOND_OPINION_MODEL` (claude-sonnet-5-5), `SECOND_OPINION_REASONING_EFFORT` (medium) |
@@ -554,6 +583,7 @@ background work and return at once; the page polls `GET /submissions/{id}`.
 | Step 3 | `POST /sufficiency?runs=`, `/sufficiency/second-opinion?model=&runs=`, `/edge-cases?probe=&probe_covered=`, `/edge-cases/second-opinion?model=`, `/weak-probe/second-opinion?model=` (all only after the check failed; `GET /second-opinion-models`), `/rubric-check?rubric=`, `/variant-probe`, `/weak-probe`, `/tier0?repeats=&harbor=`, `/tier1`, `/tier2`, `/tiers`, `/cheat-trial` |
 | Agent trials | `POST /agent-trials?n=&append=&model=&reasoning_effort=&max_cost_usd=&cost_mode=` (`agent`, if sent, must be `terminus-2`), `/evidence-set?which=&second=&model=&second_model=&max_cost_usd=`, `/agent-rubric` |
 | After | `POST /regrade?kind=&source=&classify=`, `/failure-analysis?rubric=`, `/review-report` |
+| Live logs | `GET /submissions/{id}/live?stage=` (the files a stage is writing, newest first, and a line per agent trial), `GET /submissions/{id}/live/read?path=&offset=` (new text since `offset`, or the whole text of a rewritten file; 404 outside the submission's logs) |
 | Other | `POST /idea-review`, `GET /idea-reviews`, `GET /agents`, `GET /agent-models`, `GET /budget`, `GET /versions`, `GET /submissions/{id}/cost` |
 
 (Stage paths are under `/submissions/{id}`.)
@@ -564,7 +594,7 @@ background work and return at once; the page polls `GET /submissions/{id}`.
 
 - **Files**: `backend/storage/submissions/{id}/` holds the zip, the extracted task, `zip_entries.json` and every
   stage's output (Harbor job folders under `runs/<kind>/harbor/`, Tier 1's `tier1/hardened/` and `hardened.diff`,
-  the tier cycle's rounds). Idea reviews are in `backend/storage/idea_reviews/`. All gitignored and safe to delete.
+  the tier cycle's rounds, `live/build.log` from the last build). Idea reviews are in `backend/storage/idea_reviews/`. All gitignored and safe to delete.
 - **Database**: one `Submission` row per upload, one `Run` row per stage result keyed by
   `(submission, kind, run_index)` (one row per agent, cheat and Oracle trial), and `llm_spend` rows. Tables are
   created at startup; there are no migrations, so changing an existing table means wiping the database

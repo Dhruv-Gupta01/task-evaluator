@@ -4,7 +4,9 @@ Every Harbor job, every Tier 0 probe container and every image build takes slots
 starts and gives them back when it ends, so stages can be started freely (by the UI or a batch
 driver) and the machine still never runs more than MAX_CONTAINERS at a time. Three guards:
 
-- the count (`settings.max_containers`; 1 keeps the old one-at-a-time behaviour);
+- the count: what the page saved (`set_limit`, kept in storage/settings.json so it survives a restart), else
+  `settings.max_containers`; 1 keeps the old one-at-a-time behaviour. Oracle runs, Tier 0 probes and agent
+  trials all spread over this one number;
 - free memory: a container starts only when /proc/meminfo's MemAvailable is at least
   `settings.min_free_memory_mb` (Linux only; elsewhere, e.g. Docker Desktop's VM, it is not
   checked). When nothing else holds a slot the start goes ahead anyway, since waiting could
@@ -13,7 +15,8 @@ driver) and the machine still never runs more than MAX_CONTAINERS at a time. Thr
   are running, because simultaneous starts caused EnvironmentStartTimeoutError.
 
 Waiters are served first come, first served, so a stage that needs every slot (the CPU-load
-Oracle) is not starved by a stream of single-slot requests. Works from asyncio code (`slots`)
+Oracle) is not starved by a stream of single-slot requests. The one exception: work started with
+`PRIORITY` set (the Oracle, which every later stage waits for) goes ahead of waiters without it. Works from asyncio code (`slots`)
 and from worker threads (`slots_blocking`), sharing one state. Never nest two acquisitions in one
 flow of work: the inner one could wait for a slot the outer one holds.
 """
@@ -21,7 +24,9 @@ flow of work: the inner one could wait for a slot the outer one holds.
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import itertools
+import json
 import threading
 import time
 from collections import deque
@@ -34,15 +39,55 @@ settings = get_settings()
 
 _POLL_SEC = 1.0
 
+MAX_LIMIT = 16
+# Set to True in a task (copied into its child tasks and threads) to be served before other waiters.
+PRIORITY: contextvars.ContextVar[bool] = contextvars.ContextVar("container_slot_priority", default=False)
+
 _lock = threading.Lock()
 _queue: deque[int] = deque()
+_priority: set[int] = set()
 _tickets = itertools.count(1)
 _in_use = 0
 _last_start = 0.0
 
 
+def _saved_path() -> Path:
+    return settings.storage_dir / "settings.json"
+
+
+def saved_limit() -> int | None:
+    """The number saved from the page, or None when it was never set there."""
+    try:
+        value = json.loads(_saved_path().read_text()).get("max_containers")
+    except (OSError, ValueError, AttributeError):
+        return None
+    return value if isinstance(value, int) and 1 <= value <= MAX_LIMIT else None
+
+
+_saved: list[int | None] = []  # read once, then kept in step by set_limit
+
+
 def limit() -> int:
-    return max(1, int(settings.max_containers or 1))
+    if not _saved:
+        _saved.append(saved_limit())
+    return max(1, int(_saved[0] or settings.max_containers or 1))
+
+
+def set_limit(n: int) -> int:
+    """Save a new limit. Work already running keeps its slots; new starts use the new number."""
+    if not 1 <= n <= MAX_LIMIT:
+        raise ValueError(f"the number of containers must be between 1 and {MAX_LIMIT}")
+    path = _saved_path()
+    try:
+        doc = json.loads(path.read_text())
+    except (OSError, ValueError):
+        doc = {}
+    doc = doc if isinstance(doc, dict) else {}
+    doc["max_containers"] = n
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(doc, indent=2))
+    _saved[:] = [n]
+    return n
 
 
 def available_memory_mb() -> int | None:
@@ -75,7 +120,7 @@ def _try_take(ticket: int, n: int) -> bool:
                 free = available_memory_mb()
                 if free is not None and free < settings.min_free_memory_mb:
                     return False
-        _queue.popleft()
+        _priority.discard(_queue.popleft())
         _in_use += n
         _last_start = time.monotonic()
         return True
@@ -90,12 +135,19 @@ def _release(n: int) -> None:
 def _enqueue() -> int:
     ticket = next(_tickets)
     with _lock:
-        _queue.append(ticket)
+        if PRIORITY.get():
+            # after the other priority waiters, before everyone else
+            at = next((i for i, t in enumerate(_queue) if t not in _priority), len(_queue))
+            _queue.insert(at, ticket)
+            _priority.add(ticket)
+        else:
+            _queue.append(ticket)
     return ticket
 
 
 def _leave(ticket: int) -> None:
     with _lock:
+        _priority.discard(ticket)
         try:
             _queue.remove(ticket)
         except ValueError:
@@ -148,6 +200,9 @@ def status() -> dict:
     with _lock:
         return {
             "max_containers": limit(),
+            "saved": _saved[0] if _saved else saved_limit(),
+            "env_default": settings.max_containers,
+            "max_allowed": MAX_LIMIT,
             "in_use": _in_use,
             "waiting": len(_queue),
             "min_free_memory_mb": settings.min_free_memory_mb,
@@ -160,5 +215,7 @@ def _reset_for_tests() -> None:
     global _in_use, _last_start
     with _lock:
         _queue.clear()
+        _priority.clear()
+        _saved[:] = [None]
         _in_use = 0
         _last_start = 0.0

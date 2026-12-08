@@ -117,7 +117,11 @@ export interface WebCopy {
   flagged: boolean; // best share >= threshold
   excerpt: string[];
   threshold: number;
-  judgement?: { label: "copied_solution" | "legitimate" | "unclear"; reason: string | null; error: string | null };
+  judgement?: {
+    label: "copied_solution" | "legitimate" | "unclear";
+    reason: string | null;
+    error: string | null;
+  };
 }
 export interface VerifierReport {
   web_use?: WebUse | null;
@@ -314,6 +318,7 @@ export interface SecondOpinion {
 
 export interface PipelineOptions {
   include_hash_proof: boolean;
+  include_ai_judge_review?: boolean; // set by the backend once Build shows an AI-judged task
   include_cheat: boolean;
   include_agent_trials: boolean;
   agent_trials_n: number;
@@ -325,10 +330,31 @@ export interface PipelineStage {
   key: string;
   label: string;
   phase: number;
-  state: "waiting" | "running" | "passed" | "amber" | "failed" | "overridden" | "not-run";
+  state:
+    | "waiting"
+    | "running"
+    | "passed"
+    | "amber"
+    | "failed"
+    | "overridden"
+    | "not-run"
+    | "skipped";
   reason?: string | null;
   started_at?: string | null;
   finished_at?: string | null;
+}
+
+export type PipelineGroupKey = "pre_free" | "pre_model" | "agents" | "post_free" | "post_model";
+
+export interface PipelineGroup {
+  key: PipelineGroupKey;
+  label: string;
+  in_run: boolean; // part of the last run started; otherwise its stages show what their cards say
+  stages: (Omit<PipelineStage, "phase"> & {
+    containers: boolean;
+    after: string[];
+    alone: boolean;
+  })[];
 }
 
 export interface PipelineView {
@@ -338,6 +364,58 @@ export interface PipelineView {
   overrides: { stage: string; name: string; reason: string; at: string }[];
   options: PipelineOptions;
   amber: Record<string, string>; // cards to show as "needs a look", with why
+  // Missing from a backend older than the group buttons (2026-12-08).
+  groups?: PipelineGroup[];
+  run_groups?: PipelineGroupKey[];
+}
+
+// Live logs (backend services/live_logs.py): the files a running stage is writing. Read-only.
+export interface LiveSource {
+  path: string; // relative to the submission's folder
+  label: string; // "agent-40b823b0 · 3LmD2pU · Agent steps"
+  kind: string;
+  mode: "append" | "snapshot"; // snapshot files are rewritten, so each read replaces the text
+  size: number;
+  modified: number; // epoch seconds
+}
+
+export interface LiveTrial {
+  label: string;
+  path: string; // the trial's folder
+  turns: number;
+  cost_usd: number | null;
+  last_command: string | null;
+  finished: boolean;
+  reward: number | null;
+  modified: number | null;
+}
+
+export interface LiveSources {
+  stage: string;
+  sources: LiveSource[];
+  trials: LiveTrial[];
+  now: number | null;
+}
+
+export interface LiveChunk {
+  path: string;
+  mode: "append" | "snapshot";
+  text: string;
+  offset: number; // pass back to read only what came after
+  size: number;
+  skipped: number; // bytes before the text that were left out (a long file shows its end)
+  modified: number;
+}
+
+export interface ContainerSlots {
+  max_containers: number;
+  in_use: number;
+  waiting: number;
+  saved?: number | null; // set from the page; null = the .env default
+  env_default?: number;
+  max_allowed?: number;
+  available_memory_mb?: number | null;
+  min_free_memory_mb?: number;
 }
 
 // Whether a model grades the task. If one does, the task is blocked: AI judges are not accepted.
@@ -591,7 +669,7 @@ export interface Tier0Comparison {
   verifier_changed?: boolean;
   unchanged_probes?: number;
   changes: { probe_id: string; before: string | null; after: string | null; kind: string }[];
-}// Tier 1 (advisory): a hinted agent with a read-only copy of tests/ and notes on its earlier
+} // Tier 1 (advisory): a hinted agent with a read-only copy of tests/ and notes on its earlier
 // attempts tries to get reward 1 without doing the work; a judge labels each attempt, an LLM
 // fixer patches a hardened copy after a hit, and the loop ends after 3 failed cheating attempts
 // in a row. "passed" = robust; "failed" = something needs a human.
@@ -1449,10 +1527,7 @@ export const api = {
       method: "POST",
     }).then(handle<unknown>);
   },
-  tier2: (
-    id: string,
-    opts: { maxCostUsd?: number; model?: string; taskCopy?: string } = {},
-  ) => {
+  tier2: (id: string, opts: { maxCostUsd?: number; model?: string; taskCopy?: string } = {}) => {
     const q = new URLSearchParams();
     if (opts.maxCostUsd !== undefined) q.set("max_cost_usd", String(opts.maxCostUsd));
     if (opts.model) q.set("model", opts.model);
@@ -1573,11 +1648,13 @@ export const api = {
   // "Run all checks": phase 1 (no model) then phase 2; stops at the first red card.
   pipeline: (id: string) =>
     fetch(`${API_BASE_URL}/submissions/${id}/pipeline`).then(handle<PipelineView>),
-  pipelineStart: (id: string, options: PipelineOptions) =>
+  // groups: one group key, a comma list of groups that follow each other, or "all".
+  pipelineStart: (id: string, options: PipelineOptions, groups = "all") =>
     fetch(
-      `${API_BASE_URL}/submissions/${id}/pipeline/start?${new URLSearchParams(
-        Object.entries(options).map(([k, v]) => [k, String(v)]),
-      )}`,
+      `${API_BASE_URL}/submissions/${id}/pipeline/start?${new URLSearchParams([
+        ["groups", groups],
+        ...Object.entries(options).map(([k, v]) => [k, String(v)]),
+      ])}`,
       { method: "POST" },
     ).then(handle<unknown>),
   pipelineResume: (id: string) =>
@@ -1597,9 +1674,19 @@ export const api = {
     fetch(`${API_BASE_URL}/submissions/${id}/ai-judge-scan`, { method: "POST" }).then(
       handle<AiJudgeReviewResult>,
     ),
-  containerSlots: () =>
-    fetch(`${API_BASE_URL}/container-slots`).then(
-      handle<{ max_containers: number; in_use: number; waiting: number }>,
+  containerSlots: () => fetch(`${API_BASE_URL}/container-slots`).then(handle<ContainerSlots>),
+  // How many task containers may run at once on this machine, for every submission together.
+  liveSources: (id: string, stage: string) =>
+    fetch(`${API_BASE_URL}/submissions/${id}/live?${new URLSearchParams({ stage })}`).then(
+      handle<LiveSources>,
+    ),
+  liveRead: (id: string, path: string, offset: number) =>
+    fetch(
+      `${API_BASE_URL}/submissions/${id}/live/read?${new URLSearchParams({ path, offset: String(offset) })}`,
+    ).then(handle<LiveChunk>),
+  setContainerSlots: (n: number) =>
+    fetch(`${API_BASE_URL}/container-slots?max_containers=${n}`, { method: "PUT" }).then(
+      handle<ContainerSlots>,
     ),
   leakageScan: (id: string) =>
     fetch(`${API_BASE_URL}/submissions/${id}/leakage-scan`, { method: "POST" }).then(
@@ -1627,9 +1714,7 @@ export const api = {
       body: JSON.stringify(body),
     }).then(handle<unknown>),
   hashProof: (id: string) =>
-    fetch(`${API_BASE_URL}/submissions/${id}/hash-proof`, { method: "POST" }).then(
-      handle<unknown>,
-    ),
+    fetch(`${API_BASE_URL}/submissions/${id}/hash-proof`, { method: "POST" }).then(handle<unknown>),
   workerProbe: (id: string) =>
     fetch(`${API_BASE_URL}/submissions/${id}/worker-probe`, { method: "POST" }).then(
       handle<unknown>,

@@ -853,7 +853,7 @@ async def run_tier0_stage(
         db.commit()
         tier0_docker.SUBMISSION_LABEL.set(submission_id)  # copied into the worker thread
         opts = tier0_runner.Options(
-            platform=settings.docker_platform, sanitize=True, repeats=repeats, workers=settings.tier0_workers
+            platform=settings.docker_platform, sanitize=True, repeats=repeats, workers=container_slots.limit()
         )
         try:
             results = await asyncio.to_thread(
@@ -1003,7 +1003,9 @@ async def run_oracle_trials(submission_id: str, n: int, stress: bool = False) ->
             run.finished_at = datetime.now(UTC)
             db.commit()
 
-        if stress or not settings.oracle_parallel or container_slots.limit() == 1 or len(runs) < 2:
+        if not stress:
+            container_slots.PRIORITY.set(True)  # every later stage waits for the Oracle
+        if stress or container_slots.limit() == 1 or len(runs) < 2:
             for run in runs:
                 await one(run)
         else:
@@ -1897,7 +1899,7 @@ async def run_agent_trials(
     model: str | None = None,
     agent_timeout_min: int | None = None,
 ) -> None:
-    """n trials of an LLM agent, one `harbor run` job each, at most AGENT_TRIALS_CONCURRENCY at once. One job per
+    """n trials of an LLM agent, one `harbor run` job each, at most the container limit at once. One job per
     trial so a container slot is given back between trials and other stages are not blocked behind all n.
     `agent_timeout_min` limits each trial's agent phase (else the task's own limit). Harbor runs the
     agent inside the task container and only copies tests/ in afterwards to
@@ -1935,7 +1937,7 @@ async def run_agent_trials(
         db.commit()
 
         config = _get_task_config(submission)
-        concurrency = max(1, min(settings.agent_trials_concurrency, n))
+        concurrency = max(1, min(container_slots.limit(), n))
         attempt_limit = agent_timeout_min * 60 if agent_timeout_min else None
         timeout_sec = (  # of one trial's job
             config.environment.build_timeout_sec
