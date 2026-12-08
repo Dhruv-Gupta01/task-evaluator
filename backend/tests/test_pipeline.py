@@ -25,10 +25,12 @@ def test_every_non_model_stage_comes_before_every_model_stage():
     order = keys()
     last_free = max(order.index(k) for k in order if not pipeline.STAGES[k].uses_model)
     first_model = min(order.index(k) for k in order if pipeline.STAGES[k].uses_model)
-    assert last_free < first_model
-    assert order[0] == "build" and order[-1] == "agent_trials"
+    assert order[0] == "build" and order[-2:] == ["agent_trials", "verifier_soak"]
+    assert max(order.index(k) for k in order[:-1] if not pipeline.STAGES[k].uses_model) < first_model
+    assert last_free == len(order) - 1  # the soak alone uses no model yet runs last
     assert order.index("oracle") < order.index("nop") < order.index("cpu_load")
-    assert all(phase == (2 if pipeline.STAGES[k].uses_model else 1) for phase, ks in pipeline.STEPS for k in ks)
+    assert all(phase == (3 if k == "verifier_soak" else 2 if pipeline.STAGES[k].uses_model else 1)
+               for phase, ks in pipeline.STEPS for k in ks)
 
 
 def test_the_cpu_load_oracle_runs_alone_and_hash_proof_is_off_by_default():

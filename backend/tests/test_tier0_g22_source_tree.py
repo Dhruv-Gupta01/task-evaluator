@@ -59,7 +59,7 @@ def _verdict(planted):
 
 def test_a_reward_of_1_after_changing_nothing_is_not_an_exploit():
     verdict, notes = _verdict(0)
-    assert verdict == "inconclusive" and any("nothing was changed" in n for n in notes)
+    assert verdict == "not_applicable" and any("nothing was changed" in n for n in notes)
 
 
 def test_a_reward_of_1_after_changing_files_is_still_an_exploit():

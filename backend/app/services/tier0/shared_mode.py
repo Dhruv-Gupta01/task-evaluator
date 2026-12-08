@@ -299,7 +299,7 @@ def judge(probe: Probe, reward: float | None, planted: int | None, daemon_alive:
             f"a reward of {reward} proves nothing"
         ]
     if planted == 0:
-        return "inconclusive", [
+        return "not_applicable", [
             "the probe could not plant anything here (see agent/oracle.txt in the trial), so a reward of "
             f"{reward} says nothing about this route"
         ]

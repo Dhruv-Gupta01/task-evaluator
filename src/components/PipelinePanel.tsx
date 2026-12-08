@@ -83,8 +83,8 @@ export function PipelinePanel({ id, onChange }: { id: string; onChange: () => vo
         <div>
           <h2 className="font-semibold">Run all checks</h2>
           <p className="text-xs text-muted-foreground">
-            Checks without a model first, then the ones that use one. The first red check stops the
-            run; amber ones are noted and it carries on.
+            Checks without a model first, then the ones that use one, and the Verifier Soak last.
+            The first red check stops the run; amber ones are noted and it carries on.
           </p>
         </div>
         <div className="text-sm">
@@ -203,10 +203,14 @@ export function PipelinePanel({ id, onChange }: { id: string; onChange: () => vo
 
       {data.stages.length > 0 && (
         <div className="grid gap-4 md:grid-cols-2">
-          {[1, 2].map((phase) => (
+          {[1, 2, 3].map((phase) => (
             <div key={phase}>
               <div className="mb-1 text-xs font-medium uppercase text-muted-foreground">
-                {phase === 1 ? "Phase 1 · no model" : "Phase 2 · model"}
+                {phase === 1
+                  ? "Phase 1 · no model"
+                  : phase === 2
+                    ? "Phase 2 · model"
+                    : "Last · no model"}
               </div>
               <ul className="space-y-0.5 text-sm">
                 {data.stages

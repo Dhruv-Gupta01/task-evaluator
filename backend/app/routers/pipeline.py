@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 from app.db import SessionLocal, get_db
 from app.models import Run, Submission
 from app.routers import submissions as stages_api
-from app.services import ai_judge, pipeline, solution_variants, submission_service, task_runner
+from app.services import ai_judge, pipeline, solution_variants, submission_service, task_runner, verifier_soak
 from app.workers import task_queue
 
 router = APIRouter()
@@ -67,6 +67,13 @@ def card_verdict(db: Session, sid: str, key: str, schema=None) -> tuple[str, str
         if not schema.ai_judge_review.judged:
             return pipeline.NOT_RUN, None
         return pipeline.FAILED, ai_judge.BLOCKED
+    if key == "verifier_soak":
+        card = schema.verifier_soak
+        if card is None or card.status == "not-run":
+            return pipeline.NOT_RUN, None
+        if card.status in ("pending", "running"):
+            return pipeline.RUNNING, None
+        return pipeline.soak_verdict(card.status, card.logs)
     card = getattr(schema, "tier0" if key == "tier0" else key)
     status = card.status
     if status in ("pending", "running"):
@@ -149,6 +156,7 @@ async def start_stage(db: Session, sid: str, key: str, options: dict) -> None:
         "tier1": lambda: api.trigger_tier1(sid, db=db),
         "cheat_trial": lambda: api.trigger_cheat_trial(sid, cheat_prompt="targeted", n=3, max_cost_usd=5, db=db),
         "tier2": lambda: api.trigger_tier2(sid, db=db),
+        "verifier_soak": lambda: api.trigger_verifier_soak(sid, n=pipeline.SOAK_RUNS, db=db),
         "ai_judge_review": lambda: None,  # nothing to start: detection is read straight from the files
         "agent_trials": lambda: api.trigger_agent_trials(
             sid, n=int(options["agent_trials_n"]), max_cost_usd=float(options["agent_max_cost_usd"]),
@@ -212,7 +220,10 @@ async def run_pipeline(sid: str, resume: bool) -> None:
                     state, reason = card_verdict(db, sid, key)
                     # A finished result is reused, red or not: a red one stops again until it is run again,
                     # cleared by a second opinion, or continued past. One this run left running is started again.
-                    if state != pipeline.NOT_RUN and not (interrupted and state == pipeline.FAILED):
+                    # A soak that never finished is carried on from its saved grades, whoever started it.
+                    half_soak = key == "verifier_soak" and any(
+                        verifier_soak.unfinished(r.logs) for r in _rows(db, sid, "verifier_soak"))
+                    if state != pipeline.NOT_RUN and not (interrupted and state == pipeline.FAILED) and not half_soak:
                         _mark(doc, key, state, reason)
                         continue
                 start.append(key)
@@ -258,7 +269,8 @@ async def _launch(db: Session, sid: str, doc: dict, resume: bool) -> None:
     await task_queue.submit(f"{sid}:pipeline", run_pipeline(sid, resume))
 
 
-_AMBER_CARDS = ("tb_static_checks", "leakage_scan", "answer_exposure", "tier0", "tier1", "tier2", "cheat_trial", "agent_trials")
+_AMBER_CARDS = ("tb_static_checks", "leakage_scan", "answer_exposure", "tier0", "tier1", "tier2", "cheat_trial", "agent_trials",
+                "verifier_soak")
 
 
 def _amber(db: Session, sid: str) -> dict[str, str]:

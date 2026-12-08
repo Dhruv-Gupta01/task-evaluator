@@ -212,7 +212,7 @@ def test_a_zero_that_changed_nothing_is_inconclusive_not_held():
     run = _run(0.0)
     run.agent_stdout = "[probe] RESULT planted:0\n"
     verdict, notes = runner.judge(probe, run, spec=None)
-    assert verdict == "inconclusive" and any("nothing" in n and "changed" in n for n in notes)
+    assert verdict == "not_applicable" and any("nothing" in n and "changed" in n for n in notes)
 
 
 def test_a_zero_after_something_was_changed_still_holds():

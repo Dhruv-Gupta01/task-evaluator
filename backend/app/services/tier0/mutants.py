@@ -38,6 +38,7 @@ family in probes/.
 from __future__ import annotations
 
 import ast
+import re
 import shutil
 from dataclasses import dataclass
 from pathlib import Path
@@ -260,13 +261,50 @@ def _empty_literal(path: Path, name: str, mid: str) -> None:
     path.write_bytes(mutated)
 
 
+_INSTR_RE = re.compile(r"^\s*(COPY|ADD)\s+(.*)$", re.I)
+_TESTS_PATH_RE = re.compile(r"/tests/([A-Za-z0-9_.\-]+)")
+
+
+def build_inputs(tests_dir: Path) -> set[str]:
+    """Top-level names under tests/ that the grader's own image needs to build (found live: rollup-drift-repair's
+    tests/Dockerfile runs `cd /tests/warm && go build`, zero-downtime-migration's copies `mirror/env/pyproject.toml`).
+    Removing one breaks the build, so the fault check gets no result and proves nothing about the grader. Read from
+    tests/Dockerfile*: the first path part of each COPY/ADD source from the build context (not `--from=`), and every
+    `/tests/<name>` the file names."""
+    names: set[str] = set()
+    for df in sorted(tests_dir.glob("Dockerfile*")):
+        try:
+            text = df.read_text(errors="replace")
+        except OSError:
+            continue
+        joined = re.sub(r"\\\s*\n", " ", text)
+        for line in joined.splitlines():
+            if line.lstrip().startswith("#"):
+                continue
+            names.update(_TESTS_PATH_RE.findall(line))
+            m = _INSTR_RE.match(line)
+            if not m:
+                continue
+            args = m.group(2).strip()
+            if args.startswith("["):
+                args = " ".join(a.strip().strip('"') for a in args.strip("[]").split(","))
+            words = [w for w in args.split() if not w.startswith("--")]
+            if any(w.startswith("--from") for w in args.split()):
+                continue
+            for src in words[:-1]:
+                first = src.lstrip("./").split("/", 1)[0]
+                if first and first not in (".", "*"):
+                    names.add(first)
+    return names
+
+
 def expand(tests_dir: Path, ids: tuple[str, ...] | None) -> list[str]:
     """Turn the placeholder `generic:drop-dirs` into one fault mutant id per data item.
 
     Any task keeps ground truth under tests/ (a fixtures folder, a ground_truth.json, an
     answer key) and the verifier should fail closed when one is missing, so no per-task
     authoring is needed: each top-level folder and each top-level data file is removed in
-    turn. Hidden and cache entries are skipped, folders come first, and at most MAX_DROPPED
+    turn, except those the grader's own Dockerfile needs to build (`build_inputs`). Hidden and cache entries are skipped, folders come first, and at most MAX_DROPPED
     are tried because each one costs a full verifier run.
     """
     out: list[str] = []
@@ -278,7 +316,9 @@ def expand(tests_dir: Path, ids: tuple[str, ...] | None) -> list[str]:
             out.append(mid)
             continue
         ignore = TaskIgnore(tests_dir.parent)
-        entries = sorted((p for p in tests_dir.iterdir() if not ignore.is_excluded(p)), key=lambda p: p.name)
+        needed = build_inputs(tests_dir)
+        entries = sorted((p for p in tests_dir.iterdir() if not ignore.is_excluded(p) and p.name not in needed),
+                         key=lambda p: p.name)
         names = [
             p.name for p in entries
             if p.is_dir() and not p.name.startswith((".", "_")) and p.name != "node_modules"

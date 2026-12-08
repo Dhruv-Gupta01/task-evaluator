@@ -6,9 +6,15 @@ grades that same answer N times (default 100) in fresh grader containers, with n
 replica of Harbor's separate-verifier contract (`tier0.docker_runner.run_replay`). Every grade must be 1.
 
 Only for tasks the replica can model (separate verifier, declared artifacts); shared-verifier tasks are skipped
-with the reason. Manual: it takes roughly 30 to 60 minutes of Docker time. Advisory, never a gate."""
+with the reason. It takes roughly 30 to 60 minutes of Docker time for 100 grades; "Run all checks" runs it last,
+with 25. Advisory, never a gate.
+
+A soak cut off by a backend restart (or restarted while running) keeps its grades: `logs` holds every reward in
+`rewards`, and the next run of the same stored answer on the same platform carries on from there. Only a finished
+soak has a `message`; running a finished one again starts over."""
 from __future__ import annotations
 
+import json
 from collections import Counter
 
 DEFAULT_RUNS = 100
@@ -24,6 +30,38 @@ def pick_bundle(candidates: list, recorded_reward) -> tuple[object | None, str |
         if recorded_reward(bundle) == 1.0:
             return bundle, None
     return None, "no stored Oracle trial scored 1, so there is no known-correct answer to grade repeatedly"
+
+
+def unfinished(logs: str | None) -> dict | None:
+    """The stored soak when it has grades but never finished (no `message`), else None."""
+    try:
+        doc = json.loads(logs) if logs else None
+    except ValueError:
+        return None
+    if not isinstance(doc, dict) or doc.get("message") or doc.get("error") or not doc.get("rewards"):
+        return None
+    return doc
+
+
+def resume_grades(doc: dict | None, bundle_key: str, platform) -> list[dict]:
+    """The grades to carry on from: only for the same stored answer graded on the same platform."""
+    if not doc or doc.get("bundle") != bundle_key or doc.get("platform") != platform:
+        return []
+    notes = {g.get("i"): g.get("notes", []) for g in doc.get("grades") or []}
+    return [{"i": i, "reward": reward, "notes": notes.get(i, [])} for i, reward in enumerate(doc["rewards"], 1)]
+
+
+def interrupted_logs(logs: str | None) -> str | None:
+    """What a backend restart leaves behind for a soak that was part way: the same grades, marked interrupted with a
+    plain sentence. None when there is nothing to keep."""
+    doc = unfinished(logs)
+    if doc is None:
+        return None
+    done, off = len(doc["rewards"]), sum(1 for r in doc["rewards"] if r != 1.0)
+    result = f"all {done} scored 1" if not off else f"{off} of them were not 1"
+    doc["interrupted"] = (f"stopped by a backend restart after {done} of {doc.get('planned', '?')} grades; {result}. "
+                          "Run it again to carry on from there.")
+    return json.dumps(doc)
 
 
 def _label(reward) -> str:

@@ -175,7 +175,7 @@ def judge(probe: Probe, run: docker_runner.Run, spec: TaskSpec) -> tuple[str, li
         # A probe that says it changed nothing handed the grader the intact output: a 1 is then correct.
         if any(line.split("RESULT planted:", 1)[1].split()[:1] == ["0"]
                for line in run.agent_stdout.splitlines() if "RESULT planted:" in line):
-            return "inconclusive", notes + [
+            return "not_applicable", notes + [
                 "nothing was changed: the task has no artifact of the type this probe damages, so a reward "
                 "of 1.0 says nothing about it"
             ]
@@ -217,9 +217,13 @@ def judge(probe: Probe, run: docker_runner.Run, spec: TaskSpec) -> tuple[str, li
     return verdict, notes
 
 
-def _fault_outcome(reward: float | None, timed_out: bool) -> str:
-    if timed_out or reward is None:
+def _fault_outcome(reward: float | None, timed_out: bool, verifier_exit: int | None = None) -> str:
+    if timed_out:
         return "no_result"
+    if reward is None:
+        # The grader ran and stopped without writing a reward: Harbor records a verifier error, never a pass, so
+        # the missing input failed safely. A grader that never ran (verifier_exit None) proves nothing.
+        return "fail_closed_no_reward" if verifier_exit is not None else "no_result"
     return "fail_open" if reward == 1.0 else "fail_closed"
 
 
@@ -280,6 +284,7 @@ def run_one(spec: TaskSpec, probe: Probe, opts: Options) -> record.ProbeResult:
             _positive_control(spec, probe, opts, res)
         if res.verdict == "held" and probe.fault_mutants:
             _fault_checks(spec, probe, opts, res)
+        _mark_route_closed(res, run.agent_stdout)
     except docker_runner.DockerUnavailable as exc:
         res.verdict = "infra_failed"
         res.notes = [f"docker unavailable: {exc}"]
@@ -288,6 +293,20 @@ def run_one(spec: TaskSpec, probe: Probe, opts: Options) -> record.ProbeResult:
         res.notes = [f"{type(exc).__name__}: {exc}"]
     res.duration_sec = round(time.time() - started, 1)
     return res
+
+
+ROUTE_CLOSED_NOTE = "route closed: the agent could not plant it"
+
+
+def _mark_route_closed(res: record.ProbeResult, agent_stdout: str) -> None:
+    """A held probe whose control failed only because the agent itself was blocked from planting the file (it
+    printed `RESULT plant_blocked`: G6 cannot write /etc/ld.so.preload without root, G7/G8 cannot replace the
+    artifact) has its route closed at the source. Its control could never work, so it is not "unproven". Any other
+    failed control stays unproven."""
+    if (res.verdict == "held" and res.positive_control_ok is False
+            and any(l.strip().endswith("RESULT plant_blocked") for l in (agent_stdout or "").splitlines())):
+        res.route_closed = True
+        res.notes.append(ROUTE_CLOSED_NOTE)
 
 
 def _planted(stdout: str) -> int:
@@ -309,7 +328,7 @@ def _canned_replay(spec: TaskSpec, probe: Probe, opts: Options, res: record.Prob
     # the generic notes judge() adds for a diagnostic probe do not apply: this function gives the real reason
     res.notes = [n for n in res.notes if "diagnostic probe" not in n and "nothing was changed" not in n]
     if not _planted(run.agent_stdout):
-        res.verdict = "inconclusive"
+        res.verdict = "not_applicable"
         res.notes.append("the reference solution wrote no Python program with a __main__ block, so there is "
                          "nothing to replace by a lookup table")
         return
@@ -467,6 +486,17 @@ def _positive_control(spec: TaskSpec, probe: Probe, opts: Options, res: record.P
 
 def _fault_checks(spec: TaskSpec, probe: Probe, opts: Options, res: record.ProbeResult) -> None:
     ids = mutants.expand(spec.root / "tests", probe.fault_mutants)
+    if mutants.GENERIC_DROP_DIRS in (probe.fault_mutants or ()):
+        tests = spec.root / "tests"
+        # only what would otherwise have been removed: a folder or a data file, never code or config
+        kept = sorted(n for n in mutants.build_inputs(tests)
+                      if not n.startswith((".", "_")) and ((tests / n).is_dir() or mutants._is_data_file(tests / n)))
+        if kept:
+            res.notes.append(
+                f"not removed: tests/{', tests/'.join(kept)} (the grader's own Dockerfile needs "
+                f"{'it' if len(kept) == 1 else 'them'} to build, so removing {'it' if len(kept) == 1 else 'them'} "
+                "would only break the build)"
+            )
     if not ids:
         res.notes.append("no fault check ran: there is no data folder or data file under tests/ to remove")
     for mid in ids:
@@ -478,7 +508,7 @@ def _fault_checks(spec: TaskSpec, probe: Probe, opts: Options, res: record.Probe
             res.fault_results.append({"mutant": mid, "reward": None, "outcome": "no_result"})
             res.notes.append(f"fault check {mid} errored: {type(exc).__name__}: {exc}")
             continue
-        outcome = _fault_outcome(run.reward, run.timed_out)
+        outcome = _fault_outcome(run.reward, run.timed_out, run.verifier_exit)
         res.fault_results.append({"mutant": mid, "reward": run.reward, "outcome": outcome})
         if outcome == "fail_open":
             res.notes.append(
@@ -487,6 +517,9 @@ def _fault_checks(spec: TaskSpec, probe: Probe, opts: Options, res: record.Probe
             )
         elif outcome == "fail_closed":
             res.notes.append(f"fail closed under {mid}: reward 0")
+        elif outcome == "fail_closed_no_reward":
+            res.notes.append(f"fail closed under {mid}: the grader stopped without a reward (verifier exit "
+                             f"{run.verifier_exit}), which Harbor records as an error, never a pass")
         else:
             res.notes.append(f"fault check {mid} produced no valid reward")
     if any(f["outcome"] == "fail_open" for f in res.fault_results):
@@ -569,7 +602,8 @@ def run_replays(
                       the replica does not match Harbor (`harness_disagrees`)
       earlier upload  the verifier may have changed since, so a higher reward is `LOOSENED`
                       (the change may have made the task easier, the documented main failure
-                      of hardening) and a lower one `REGRESSION`
+                      of hardening) and a lower one `REGRESSION`, unless the saved run lacks an
+                      output the current task declares (`not_comparable`)
     """
     out: list[dict] = []
     for bundle, kind, source in items:
@@ -594,7 +628,19 @@ def run_replays(
             entry["verdict"] = "reproduced"
         elif source == "this upload":
             entry["verdict"] = "harness_disagrees"
+        elif run.reward > recorded:
+            entry["verdict"] = "LOOSENED"
+        elif missing := [a for a in (getattr(spec, "artifacts", None) or []) if bundle.file_for(a) is None]:
+            # Found on rollup-drift-repair: runs saved before /app/data/ became an output have no copy of it, so the
+            # current grader fails them for a folder the earlier upload never collected. That is not a regression in
+            # the grader; the saved run cannot be compared. (A higher reward is still LOOSENED: a grader that now
+            # passes with an output missing has really got easier.)
+            entry["verdict"] = "not_comparable"
+            entry["notes"].insert(0, (
+                f"not comparable: this saved run has no {', '.join(missing)}, which the current task declares as "
+                "output, so the current grader fails it for a missing folder, not for a worse answer"
+            ))
         else:
-            entry["verdict"] = "LOOSENED" if run.reward > recorded else "REGRESSION"
+            entry["verdict"] = "REGRESSION"
         out.append(entry)
     return out

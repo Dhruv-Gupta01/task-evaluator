@@ -693,8 +693,8 @@ def _verifier_soak_line(soak: VerifierSoakResult | None) -> str:
         return f"- Verifier soak: {_fmt_status(soak.status)}"
     if doc.get("skipped"):
         return f"- Verifier soak: not run ({doc['skipped']})"
-    if doc.get("message"):
-        return f"- Verifier soak: {_fmt_status(soak.status)} ({doc['message']})"
+    if doc.get("message") or doc.get("interrupted"):
+        return f"- Verifier soak: {_fmt_status(soak.status)} ({doc.get('message') or doc['interrupted']})"
     s = doc.get("summary") or {}
     return f"- Verifier soak: {_fmt_status(soak.status)} ({s.get('done', 0)} of {s.get('planned', '?')} grades done)"
 
@@ -1189,6 +1189,10 @@ def _tier0_summary_line(t: Tier0Result) -> str:
         bits.append("the grader's inputs are the same every run (a lookup table of answers passes)")
     if s.get("held_but_positive_control_failed"):
         bits.append(f"{len(s['held_but_positive_control_failed'])} unproven")
+    if s.get("route_closed_ids"):
+        bits.append(f"{len(s['route_closed_ids'])} route closed (the agent could not plant it)")
+    if s.get("not_applicable"):
+        bits.append(f"{s['not_applicable']} did not apply to this task")
     if s.get("control_ok") is False:
         bits.append("CONTROL FAILED: harness does not model this task")
     elif s.get("control_ok"):

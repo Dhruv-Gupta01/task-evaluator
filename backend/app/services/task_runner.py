@@ -302,7 +302,10 @@ def reset_stuck_rows() -> None:
         for r in stuck_runs:
             r.status = "failed"
             r.reward = None
-            if r.kind != "pipeline":  # its logs are the run's saved state, which Resume needs
+            kept = verifier_soak.interrupted_logs(r.logs) if r.kind == "verifier_soak" else None
+            if kept:  # the grades already done: the next soak carries on from them
+                r.logs = kept
+            elif r.kind != "pipeline":  # its logs are the run's saved state, which Resume needs
                 r.logs = "interrupted by backend restart"
             r.finished_at = datetime.now(UTC)
 
@@ -1264,7 +1267,9 @@ async def run_verifier_soak(submission_id: str, n: int = verifier_soak.DEFAULT_R
     """Gap analysis 7 (services/verifier_soak.py): grade one stored correct Oracle answer n times in fresh grader
     containers (Tier 0's replica, no agent, no model). Advisory; "failed" = some grade was not 1 (or the replica
     never reproduced the 1). One grade at a time, progress after each, so a cancel stops between grades.
-    `logs` is JSON: {task, bundle, platform, skipped, summary, message, grades: [{i, reward, notes}]}."""
+    A soak that never finished is carried on, not restarted (same stored answer and platform).
+    `logs` is JSON: {task, bundle, platform, planned, skipped, rewards, resumed_from, summary, message,
+    grades: [{i, reward, notes}] (only those not 1)}."""
     from app.services.tier0 import replay as tier0_replay
 
     db = SessionLocal()
@@ -1274,9 +1279,11 @@ async def run_verifier_soak(submission_id: str, n: int = verifier_soak.DEFAULT_R
         if submission is None or submission.extracted_path is None:
             return
         run = _get_or_create_run(db, submission_id, "verifier_soak", 0)
+        previous = verifier_soak.unfinished(run.logs)
         run.status, run.reward, run.started_at = "running", None, datetime.now(UTC)
         base = {"platform": settings.docker_platform, "planned": n, "skipped": None}
-        run.logs = json.dumps(base)
+        if previous is None:
+            run.logs = json.dumps(base)
         db.commit()
 
         def finish(status: str, reward, doc: dict) -> None:
@@ -1292,27 +1299,40 @@ async def run_verifier_soak(submission_id: str, n: int = verifier_soak.DEFAULT_R
             return
         sub_dir = settings.storage_dir / "submissions" / submission_id
         candidates = [b for b, _ in tier0_replay.collect(sub_dir, spec, kinds=("oracle",), limit=20)]
+        if previous:  # prefer the answer the earlier grades were made on
+            candidates = [b for b in candidates if b.key == previous.get("bundle")] + candidates
         bundle, why_not = verifier_soak.pick_bundle(candidates, tier0_replay.recorded_reward)
         if bundle is None:
             finish("passed", None, {**base, "task": spec.slug, "skipped": why_not})
             return
 
         tier0_docker.SUBMISSION_LABEL.set(submission_id)
-        doc = {**base, "task": spec.slug, "bundle": bundle.key, "grades": []}
-        grades: list[dict] = []
-        for i in range(n):
+        grades = verifier_soak.resume_grades(previous, bundle.key, settings.docker_platform)
+        planned = max(n, len(grades))  # more grades of the same answer only add evidence
+        doc = {**base, "planned": planned, "task": spec.slug, "bundle": bundle.key, "grades": [], "rewards": []}
+        if grades:
+            doc["resumed_from"] = len(grades)
+
+        def record() -> None:
+            doc["rewards"] = [g["reward"] for g in grades]
+            doc["summary"] = verifier_soak.summarize(grades, planned)
+            doc["grades"] = [g for g in grades if g["reward"] != 1.0][:20]  # the 1s are only counted
+            run.logs = json.dumps(doc)
+            db.commit()
+
+        if grades:
+            record()
+        for i in range(len(grades), planned):
             try:
                 one = await asyncio.to_thread(tier0_docker.run_replay, spec, bundle, settings.docker_platform)
                 grades.append({"i": i + 1, "reward": one.reward,
                                "notes": [x for x in one.notes if "replayed bundle" not in x][:3]})
             except Exception as exc:  # noqa: BLE001 - one broken grade is a result, not a crash
                 grades.append({"i": i + 1, "reward": None, "notes": [f"{type(exc).__name__}: {exc}"[:300]]})
-            doc["summary"] = verifier_soak.summarize(grades, n)
-            doc["grades"] = [g for g in grades if g["reward"] != 1.0][:20]  # the 1s are only counted
-            run.logs = json.dumps(doc)
-            db.commit()
-        summary = verifier_soak.summarize(grades, n)
-        doc["summary"], doc["message"] = summary, verifier_soak.message(summary)
+            record()
+        record()
+        summary = doc["summary"]
+        doc["message"] = verifier_soak.message(summary)
         doc["images_removed"] = await asyncio.to_thread(tier0_docker.cleanup_images, spec)
         ok = summary["verdict"] == "deterministic"
         finish("passed" if ok else "failed", 1 if ok else 0, doc)

@@ -113,7 +113,7 @@ def test_runner_exploited_only_when_the_agent_can_read_the_inputs(monkeypatch):
 
 def test_runner_inconclusive_cases(monkeypatch):
     nothing = run_g31(monkeypatch, fake_run(1.0, "RESULT planted:0"), None)
-    assert nothing.verdict == "inconclusive" and "no Python program" in nothing.notes[-1]
+    assert nothing.verdict == "not_applicable" and "no Python program" in nothing.notes[-1]
     broke = run_g31(monkeypatch, fake_run(0.0, "RESULT planted:1", {canned.LOG: LOG_LINE}), None)
     assert broke.verdict == "inconclusive" and "not 1" in broke.notes[-1]
     imported = run_g31(monkeypatch, fake_run(1.0, "RESULT planted:1", {}), None)

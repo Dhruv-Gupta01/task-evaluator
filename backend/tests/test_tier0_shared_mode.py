@@ -327,7 +327,7 @@ def test_a_zero_after_planting_holds():
 
 def test_a_zero_when_nothing_was_planted_proves_nothing():
     verdict, notes = shared_mode.judge(probe("G26"), 0.0, planted=0, daemon_alive=None)
-    assert verdict == "inconclusive" and any("could not plant" in n for n in notes)
+    assert verdict == "not_applicable" and any("could not plant" in n for n in notes)
     assert shared_mode.judge(probe("G26"), 0.0, planted=None, daemon_alive=None)[0] == "inconclusive"
 
 

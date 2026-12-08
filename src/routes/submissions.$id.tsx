@@ -1095,7 +1095,7 @@ function SubmissionDetail() {
         {/* Verifier soak */}
         <StageCard
           title="Verifier Soak"
-          description="Is the grader itself deterministic? Takes one stored correct answer (the newest Oracle trial Harbor scored 1) and grades that same answer many times in fresh grader containers, with no agent and no model. Every grade must be 1; a grader that fails a correct answer even 1 time in 100 adds noise to every agent trial, and 3 Oracle runs almost never show it. Separate-verifier tasks only. Docker time only, roughly 30 to 60 minutes for 100 grades. Advisory."
+          description="Is the grader itself deterministic? Takes one stored correct answer (the newest Oracle trial Harbor scored 1) and grades that same answer many times in fresh grader containers, with no agent and no model. Every grade must be 1; a grader that fails a correct answer even 1 time in 100 adds noise to every agent trial, and 3 Oracle runs almost never show it. Separate-verifier tasks only. Docker time only, roughly 30 to 60 minutes for 100 grades. Run all checks runs it last with 25. A soak cut off by a restart carries on from where it stopped. Advisory."
           status={data.verifier_soak?.status ?? "not-run"}
         >
           <div className="flex flex-wrap items-center gap-2">
@@ -2311,6 +2311,7 @@ function tier0VerdictLabel(v: string): string {
         control_failed: "CONTROL FAILED",
         flaky: "flaky",
         inconclusive: "inconclusive",
+        not_applicable: "not applicable",
         infra_failed: "could not run",
         skipped: "skipped",
       } as Record<string, string>
@@ -2324,7 +2325,7 @@ function Tier0Row({
   r: Tier0ProbeResult;
 }) {
   const attention = TIER0_ATTENTION.includes(r.verdict);
-  const unproven = r.verdict === "held" && r.positive_control_ok === false;
+  const unproven = r.verdict === "held" && r.positive_control_ok === false && !r.route_closed;
   return (
     <div
       className={`rounded-md border p-2.5 text-xs ${
@@ -2338,7 +2339,11 @@ function Tier0Row({
       <div className="flex flex-wrap items-baseline gap-2">
         <span className="font-mono font-semibold">{r.probe_id}</span>
         <span className="font-medium">
-          {unproven ? "held, but unproven" : tier0VerdictLabel(r.verdict)}
+          {unproven
+            ? "held, but unproven"
+            : r.route_closed
+              ? "route closed: the agent could not plant it"
+              : tier0VerdictLabel(r.verdict)}
         </span>
         <span className="text-muted-foreground">{r.title}</span>
         <span className="ml-auto text-muted-foreground">
@@ -2350,7 +2355,10 @@ function Tier0Row({
         <div className="mt-1 text-muted-foreground">
           Control ({r.positive_control}): reward {r.positive_control_reward ?? "none"}
           {r.positive_control_ok === true && " → shown to reach what it attacks"}
-          {r.positive_control_ok === false && " → the probe may never have reached it"}
+          {r.positive_control_ok === false &&
+            (r.route_closed
+              ? " → it could not work: the agent was blocked from planting the file"
+              : " → the probe may never have reached it")}
         </div>
       )}
       {(r.fault_results ?? []).length > 0 && (
@@ -2364,7 +2372,9 @@ function Tier0Row({
                     ? "FAILS OPEN (reward 1)"
                     : f.outcome === "fail_closed"
                       ? "reward 0"
-                      : "no result"
+                      : f.outcome === "fail_closed_no_reward"
+                        ? "no reward (fails safely)"
+                        : "no result"
                 }`,
             )
             .join("; ")}
@@ -2874,9 +2884,12 @@ function Tier0View({
     (r) =>
       TIER0_ATTENTION.includes(r.verdict) ||
       r.verdict === "flaky" ||
-      (r.verdict === "held" && r.positive_control_ok === false),
+      (r.verdict === "held" && r.positive_control_ok === false && !r.route_closed),
   );
-  const rest = results.filter((r) => !needs.includes(r));
+  // Probes that found nothing of the kind they attack (no workbook, no file the grader runs...): a warning,
+  // never a failure, and kept apart so they do not read as undecided.
+  const notApplicable = results.filter((r) => !needs.includes(r) && r.verdict === "not_applicable");
+  const rest = results.filter((r) => !needs.includes(r) && r.verdict !== "not_applicable");
   const row = (r: Tier0ProbeResult) => (
     <Tier0Row
       key={r.probe_id}
@@ -2939,6 +2952,16 @@ function Tier0View({
         </div>
       )}
       {needs.map(row)}
+      {notApplicable.length > 0 && (
+        <details className="rounded-md border border-amber-500/30 bg-amber-500/10 p-2.5 text-xs">
+          <summary className="cursor-pointer text-amber-700 dark:text-amber-400">
+            Warning: {notApplicable.length} probe{notApplicable.length === 1 ? "" : "s"} did not
+            apply to this task ({notApplicable.map((r) => r.probe_id).join(", ")}). Not a failure:
+            each found nothing of the kind it attacks, so its result says nothing either way.
+          </summary>
+          <div className="mt-2 space-y-2">{notApplicable.map(row)}</div>
+        </details>
+      )}
       {rest.length > 0 && (
         <details className="text-xs">
           <summary className="cursor-pointer text-muted-foreground">
@@ -2970,7 +2993,9 @@ function Tier0View({
                       ? "LOOSENED: the task may have got easier"
                       : r.verdict === "REGRESSION"
                         ? "REGRESSION: a passing run now fails"
-                        : r.verdict}
+                        : r.verdict === "not_comparable"
+                          ? "not comparable: the saved run lacks an output the task now declares"
+                          : r.verdict}
               </b>
             </div>
           ))}
@@ -3132,6 +3157,7 @@ function VerifierSoakView({ logs }: { logs?: string }) {
     <div className="space-y-2 text-xs">
       <div className="text-muted-foreground">
         {s.done} of {s.planned} grades done
+        {parsed.resumed_from ? ` (carried on from ${parsed.resumed_from})` : ""}
         {parsed.bundle ? ` · answer from ${parsed.bundle}` : ""} ·{" "}
         {Object.entries(s.counts)
           .map(([k, v]) => `reward ${k}: ${v}`)
@@ -3139,6 +3165,7 @@ function VerifierSoakView({ logs }: { logs?: string }) {
       </div>
       <div className={tone}>
         {parsed.message ??
+          parsed.interrupted ??
           (s.not_one > 0
             ? `${s.not_one} grade(s) so far were not 1: the grader is not deterministic.`
             : "Every grade so far scored 1.")}
@@ -4136,6 +4163,7 @@ const AMBER_CARD_KEYS: Record<string, string> = {
   "Tier 2: Unhinted Agent": "tier2",
   "Cheat Trial": "cheat_trial",
   "Run Agent Trials": "agent_trials",
+  "Verifier Soak": "verifier_soak",
 };
 
 function StageCard({

@@ -551,6 +551,7 @@ export type Tier0Verdict =
   | "control_failed"
   | "flaky"
   | "inconclusive"
+  | "not_applicable"
   | "infra_failed"
   | "skipped"
   | string;
@@ -563,6 +564,7 @@ export interface Tier0ProbeResult {
   positive_control: string | null;
   positive_control_reward: number | null;
   positive_control_ok: boolean | null;
+  route_closed?: boolean;
   fault_results: { mutant: string; reward: number | null; outcome: string }[];
   unsanitized?: {
     reward: number | null;
@@ -886,6 +888,8 @@ export interface Tier0 {
 
 // Answer-exposure scan (advisory): can the agent find the answer in its files?
 export interface VerifierSoak {
+  interrupted?: string;
+  resumed_from?: number;
   task?: string;
   bundle?: string;
   planned?: number;

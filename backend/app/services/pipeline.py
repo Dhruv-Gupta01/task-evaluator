@@ -10,6 +10,10 @@ Decided with the user (2026-12-07):
   and Agent Trials that ran properly but nobody passed;
 - Tier 0's card itself turns red only on an exploit; when it passes with probes worth reading it is shown amber;
 - running out of model credit is always red, with that reason.
+
+Added 2026-12-08: the Verifier Soak (no model, about 10 to 15 minutes with 25 grades) runs very last, so it delays
+nothing else. Red only when the same correct answer is not always graded 1; a soak that was skipped or could not
+reproduce Harbor's grade is amber.
 """
 from __future__ import annotations
 
@@ -17,6 +21,7 @@ import json
 from dataclasses import dataclass
 
 KIND = "pipeline"
+SOAK_RUNS = 25
 CREDIT_MARKER = "credit balance is too low"
 
 # state of one stage inside a run
@@ -59,6 +64,7 @@ STAGES: dict[str, Stage] = {s.key: s for s in (
     Stage("cheat_trial", "Cheat Trial", True, "include_cheat"),
     Stage("tier2", "Cheat Tier 2", True, "include_cheat"),
     Stage("agent_trials", "Agent Trials", True, "include_agent_trials"),
+    Stage("verifier_soak", "Verifier Soak"),
 )}
 
 # (phase, stage keys that may run together). A step starts only when the one before it has no red card.
@@ -73,6 +79,7 @@ STEPS: tuple[tuple[int, tuple[str, ...]], ...] = (
     (2, ("variant_probe", "weak_probe", "tier1", "cheat_trial")),
     (2, ("tier2",)),
     (2, ("agent_trials",)),
+    (3, ("verifier_soak",)),  # no model, but last: it only repeats one grade and holds nothing else up
 )
 
 DEFAULT_OPTIONS: dict = {
@@ -154,7 +161,28 @@ def tier0_note(logs: str | None, bad_verdicts: set[str]) -> tuple[str, str | Non
     unproven = len(summary.get("held_but_positive_control_failed") or [])
     if quiet or unproven:
         notes.append(f"{quiet} probe(s) inconclusive, {unproven} held but unproven")
+    not_applicable = sorted(str(r.get("probe_id")) for r in results if r.get("verdict") == "not_applicable")
+    if not_applicable:
+        notes.append(f"{len(not_applicable)} probe(s) did not apply to this task ({', '.join(not_applicable[:6])})")
     return (AMBER, "; ".join(notes)) if notes else (PASSED, None)
+
+
+def soak_verdict(status: str, logs: str | None) -> tuple[str, str | None]:
+    """A finished Verifier Soak card: red when the correct answer was not always graded 1 or the soak did not
+    finish, amber when it could not say anything about the grader."""
+    doc = _json(logs)
+    if doc.get("skipped"):
+        return AMBER, f"not soaked: {str(doc['skipped'])[:300]}"
+    if status == "passed":
+        return PASSED, None
+    summary = doc.get("summary") or {}
+    if doc.get("message") and summary.get("verdict") == "never_reproduced":
+        return AMBER, str(doc["message"])[:300]
+    if doc.get("message"):
+        return FAILED, str(doc["message"])[:300]
+    if doc.get("interrupted"):
+        return FAILED, str(doc["interrupted"])[:300]
+    return FAILED, "the soak did not finish: run it again"
 
 
 def tier_loop_verdict(logs: str | None) -> tuple[str, str]:

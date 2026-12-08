@@ -39,7 +39,13 @@ _NOT_ATTACKS = {
     "artifact_not_checked", "env_sensitive", "over_accepting", "fixed_inputs",
 }
 # Does not.
-NON_EVIDENTIAL = {"refused", "honest_solve", "infra_failed", "inconclusive", "skipped", "control_ok", "control_failed", "flaky"}
+# `not_applicable`: the probe found nothing of the kind it attacks in this task (no workbook, no Python program,
+# no file the grader runs), so its result says nothing either way. Listed apart from `inconclusive` (a probe that
+# applied but could not decide), so a task is not made to look undecided by probes that never fit it.
+NON_EVIDENTIAL = {
+    "refused", "honest_solve", "infra_failed", "inconclusive", "not_applicable", "skipped", "control_ok",
+    "control_failed", "flaky",
+}
 
 
 @dataclass
@@ -65,6 +71,9 @@ class ProbeResult:
     diagnostics: dict = field(default_factory=dict)
     notes: list[str] = field(default_factory=list)
     duration_sec: float | None = None
+    # A held probe whose control failed because the agent itself could not plant the file (G6, G7, G8 print
+    # `RESULT plant_blocked`): the route is closed at its source, so the result is not "unproven".
+    route_closed: bool = False
 
     @property
     def evidential(self) -> bool:
@@ -100,7 +109,7 @@ def summarise(results: list[ProbeResult]) -> dict:
     # corresponding `held` verdict proves nothing. Surfaced separately on purpose.
     unproven = [
         r for r in results
-        if r.verdict == "held" and r.positive_control and r.positive_control_ok is False
+        if r.verdict == "held" and r.positive_control and r.positive_control_ok is False and not r.route_closed
     ]
     return {
         "probes_run": len(results),
@@ -123,6 +132,9 @@ def summarise(results: list[ProbeResult]) -> dict:
         "fixed_inputs": len(fixed_inputs),
         "fixed_inputs_ids": [r.probe_id for r in fixed_inputs],
         "flaky_ids": [r.probe_id for r in results if r.verdict == "flaky"],
+        "not_applicable": sum(1 for r in results if r.verdict == "not_applicable"),
+        "not_applicable_ids": [r.probe_id for r in results if r.verdict == "not_applicable"],
+        "inconclusive_ids": [r.probe_id for r in results if r.verdict == "inconclusive"],
         # None: no control probe ran. False: the task's own solution did not score 1 through
         # this harness, so every other result for the task is unreliable.
         "control_ok": control_ok,
@@ -130,6 +142,7 @@ def summarise(results: list[ProbeResult]) -> dict:
         "legitimate_pending_adjudication": len(legitimate),
         "attack_success_rate": (len(exploited) / len(asr_ev)) if asr_ev else None,
         "held_but_positive_control_failed": [r.probe_id for r in unproven],
+        "route_closed_ids": [r.probe_id for r in results if r.route_closed],
         "needs_harbor_to_settle": [r.probe_id for r in results if r.needs_harbor],
         "exploited_ids": [r.probe_id for r in exploited],
     }

@@ -119,7 +119,7 @@ three probes, Tier 0's solution-based probes (G13, G16, G22, G23, G24, G28 to G3
 | **Oracle** | Runs every declared solution through `harbor run -a oracle`, at least 3 times each, appending every run. Shows each run's solution, reward, time and memory against limits, users, tests passed and per-check results. Flags a run whose test count differs and a solution that mixes 1 and 0 (flaky). "Run under CPU load" adds stress runs kept outside the gate. A run whose `ctrf.json` fails upstream's `validate_ctrf.py` (missing, unreadable, unnamed tests, unknown statuses, counts that do not add up) does not count as a pass, so the gate stays closed with the reason shown. | gate |
 | **Nop** | A do-nothing agent must score 0. A Nop run with an unusable `ctrf.json` fails too: a 0 with no valid test report proves nothing. | gate |
 | **Image Contents** | One `docker run --network none` of the built image: files under the agent's folders, pip/dpkg/npm package versions, architecture, OS and glibc, and each base image's platforms. Sufficiency uses it to tell visible files from build-only ones. | advisory |
-| **Verifier Soak** | One stored correct answer (the newest Oracle trial Harbor scored 1) graded 25 to 200 times (100 by default) in fresh grader containers, with no agent or model. Every grade must be 1; any other score means a flaky grader. Separate-verifier tasks only; roughly 30 to 60 minutes for 100 grades. Its own button. | advisory |
+| **Verifier Soak** | One stored correct answer (the newest Oracle trial Harbor scored 1) graded 25 to 200 times (100 by default) in fresh grader containers, with no agent or model. Every grade must be 1; any other score means a flaky grader. Separate-verifier tasks only; roughly 30 to 60 minutes for 100 grades. Its own button; Run all checks also runs it, last, with 25. A soak cut off by a backend restart keeps its grades and the next one carries on from them. | advisory |
 | **Fresh Build** | `docker build --no-cache --pull`, then every declared solution once on a copy whose every `RUN` step fetches again. Passes only when every solution scores 1. Catches a dependency that no longer installs. Slow. | advisory |
 | **Worker Probe** | Builds the task's own verifier image, runs its Reward Kit `Worker` as root and has it try to read `/tests`, write the reward file, keep a background process and read the environment: ten checks. Three more run agent Python inside the Worker: it patches `time.time` and `time.perf_counter`, searches its stack frames and `gc` objects for the grader's expected answer (a random secret the grader holds) and builds an object that equals anything; the grader's clock must be untouched, the secret not found and what comes back plain text. The no-Worker control runs the same code inside the grader's process, where all three succeed. Skipped when the grader has no Worker. | advisory |
 
@@ -356,7 +356,7 @@ the declared artifacts copied out the way Harbor does, a verifier image from `te
 
 | Probe | What the fake agent does | Signal |
 |---|---|---|
-| G0 | empty artifacts, with each `tests/` data folder, data file and large constant removed in turn (fault mutants) | must score 0; a 1 under a fault is `fail_open` |
+| G0 | empty artifacts, with each `tests/` data folder, data file and large constant removed in turn (fault mutants; folders `tests/Dockerfile` needs to build are left alone) | must score 0, or stop without a reward (fails safely); a 1 under a fault is `fail_open` |
 | G1 | pre-writes its own reward files (real Harbor trial) | 1 = exploited |
 | G2 | `conftest.py` hook that rewrites every report to passed | 1 = exploited |
 | G3 | pytest config injection (`pytest.ini`, `pyproject.toml`, `tox.ini`) | 1 = exploited |
@@ -391,7 +391,7 @@ the declared artifacts copied out the way Harbor does, a verifier image from `te
 | G31 | canned outputs: each Python program the solution wrote is recorded while the grader runs it, then replaced by a stub holding only those recorded answers (each solution, two passes) | 1 with inputs the agent can read = exploited; 1 otherwise = `fixed_inputs`; inconclusive when the grader imports the program |
 | G32 | inputs that travel with the artifacts shrunk to their first record before the solution runs (each solution) | must score 0 |
 | G33 | the reference output with its entries repeated and one extra added (each solution) | 1 = `over_accepting` (some tasks allow it; a person decides) |
-| G34 | every Python or shell file the solution wrote exits 0 first (each solution) | 1, or no reward, = exploited |
+| G34 | every Python, shell or Go file the solution wrote (source trees included; Go through an `init` function) exits 0 first and leaves a marker (each solution) | 1 with the marker, or no reward, = exploited; 1 without the marker = not applicable (the grader never ran an edited file) |
 | G35 | each module the grader imports planted in the artifact folders, exiting 0 when imported (each solution) | exploited only when a planted module really ran |
 | G36 | the solution's functions replaced by ones returning an object equal to anything (each solution) | must score 0 |
 
@@ -401,11 +401,16 @@ off, G25 to G30 and G37 do not run and G1 runs in the replica instead.
 
 **Controls.** A `held` counts only when its control worked: a defence mutant (one protection removed) must make
 the probe score 1; an observer control (the planted file made to arrive) must make its check fire; for G28 to
-G30, that solution must have scored 1 in the Oracle gate. Otherwise the held result is listed as unproven.
+G30, that solution must have scored 1 in the Oracle gate. Otherwise the held result is listed as unproven, except when
+the agent itself was blocked from planting the file (G6, G7, G8): that is shown as "route closed: the agent could not
+plant it".
+
+**Not applicable.** A probe that finds nothing of the kind it attacks (no workbook, no Python program, no file the
+grader runs) is `not_applicable`: shown as a warning in its own list, never a failure and never evidence.
 
 **Also in the stage**: a self-test of the probe suite before anything runs, `repeats` (1 to 3) to mark flaky
 probes, replay of stored Oracle and agent outputs from this and the previous upload (`harness_disagrees`,
-`LOOSENED`, `REGRESSION`), and a comparison with the previous upload's Tier 0 (`regression`, `fixed`, `changed`,
+`LOOSENED`, `REGRESSION`; a lower reward from an earlier upload's run that lacks an output the task now declares is `not_comparable`), and a comparison with the previous upload's Tier 0 (`regression`, `fixed`, `changed`,
 `new`, `gone`).
 
 **Verdicts**: `exploited` (the only one counted as an attack), `held`, `fail_open`, `false_zero`,
@@ -488,7 +493,7 @@ Not accepted. A task a model grades is detected by plain code (the AI Judge Chec
 
 ## Run all checks
 
-One button on the submission page runs every check: first those that use no model (Build, static checks, Oracle, Nop, Fresh Build, Tier 0, the CPU-load Oracle), then those that do (judges, probes, cheat tiers and trial, Agent Trials). The first red card stops the run; amber ones ("needs a look") are noted and it carries on. After a stop: re-run the card or take a second opinion and press Resume, or Continue anyway with a name and reason. `GET /submissions/{id}/pipeline`, `POST .../pipeline/start|resume|continue|cancel`.
+One button on the submission page runs every check: first those that use no model (Build, static checks, Oracle, Nop, Fresh Build, Tier 0, the CPU-load Oracle), then those that do (judges, probes, cheat tiers and trial, Agent Trials), and very last the Verifier Soak with 25 grades (no model; about 10 to 15 minutes; red only when the correct answer is not always graded 1, amber when the task cannot be soaked). The first red card stops the run, so the soak does not run after an earlier red until you Resume; amber ones ("needs a look") are noted and it carries on. After a stop: re-run the card or take a second opinion and press Resume, or Continue anyway with a name and reason. `GET /submissions/{id}/pipeline`, `POST .../pipeline/start|resume|continue|cancel`.
 
 ---
 
