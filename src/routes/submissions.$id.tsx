@@ -53,6 +53,7 @@ import { GraderIsolationPanel } from "@/components/GraderIsolationPanel";
 import { WorkerProbePanel } from "@/components/WorkerProbePanel";
 import { SecondOpinionPanel } from "@/components/SecondOpinionPanel";
 import { PipelinePanel } from "@/components/PipelinePanel";
+import { AiJudgeReviewPanel } from "@/components/AiJudgeReviewPanel";
 import { HashProofPanel } from "@/components/HashProofPanel";
 import { EvidenceSetPanel } from "@/components/EvidenceSetPanel";
 import { AgentRubricPanel } from "@/components/AgentRubricPanel";
@@ -597,6 +598,20 @@ function SubmissionDetail() {
         </StageCard>
 
         {/* Static Checks */}
+        <StageCard
+          title="AI Judge Check"
+          description="Is this task graded by a model instead of code tests? Click to check. AI judges are not accepted: such a task is blocked."
+          status={data.ai_judge_review.status}
+          wide={data.ai_judge_review.judged}
+        >
+          <AiJudgeReviewPanel
+            id={id}
+            data={data.ai_judge_review}
+            validated={validated}
+            onChange={invalidate}
+          />
+        </StageCard>
+
         <StageCard
           title="Static Checks"
           description="Advisory, LLM-free mechanical checks over instruction.md/test.sh/Dockerfile/zip layout — word counts, formatting, hygiene. Not a pass/fail gate."

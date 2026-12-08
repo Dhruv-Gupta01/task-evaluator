@@ -427,6 +427,13 @@ def check_rubric(task_root: Path, report: StaticCheckReport) -> None:
         report.add("rubric_present", "info", "No separate rubric file (not required).")
 
 
+def _ai_judge(task_root: Path, report) -> None:
+    from app.services.ai_judge import static_findings
+
+    for name, severity, message in static_findings(task_root):
+        report.add(name, severity, message)
+
+
 def _hashed_answers(task_root: Path, report) -> None:
     from app.services.hash_checks import check_hashed_answers
 
@@ -477,6 +484,7 @@ def run_static_checks(task_root: Path, other_canaries: dict[str, list[str]] | No
     except Exception as exc:  # one odd file must not break the stage
         report.add("check_grader_rules", "info", f"check could not run: {type(exc).__name__}")
     _hashed_answers(task_root, report)
+    _ai_judge(task_root, report)
     _oracle_solutions(task_root, report)
     author_rules.check(task_root, report)
     grader_probe_checks.check_all(task_root, report)

@@ -356,6 +356,17 @@ class WeakProbeResult(BaseModel):
     second_opinion: dict | None = None
 
 
+class AiJudgeReviewResult(BaseModel):
+    """Whether a model grades the task. If one does, `status` is "failed" and the task is blocked (no approval);
+    otherwise "not-run" until someone clicks Check (`checked`), then "passed"."""
+    status: StageStatus
+    checked: bool = False
+    judged: bool = False
+    files: list[str] = []
+    models: list[str] = []
+    material: list[dict] = []
+
+
 class EdgeCasesResult(BaseModel):
     """Edge-case check. Advisory: cases an expert would handle, from the
     instruction alone, each marked covered or not by the tests. `logs` is JSON:
@@ -567,6 +578,7 @@ class SubmissionSchema(BaseModel):
     variant_probe: VariantProbeResult
     weak_probe: WeakProbeResult
     edge_cases: EdgeCasesResult
+    ai_judge_review: AiJudgeReviewResult
     static_checks: StaticChecksResult
     tb_static_checks: TbStaticChecksResult
     grader_isolation: GraderIsolationResult = GraderIsolationResult(status="not-run")

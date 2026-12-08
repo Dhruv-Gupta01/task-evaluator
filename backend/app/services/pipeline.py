@@ -39,6 +39,7 @@ STAGES: dict[str, Stage] = {s.key: s for s in (
     Stage("static_checks", "Static Checks"),
     Stage("tb_static_checks", "TB Static Checks"),
     Stage("grader_isolation", "Grader Isolation"),
+    Stage("ai_judge_review", "AI Judge Check", option="include_ai_judge_review"),
     Stage("worker_probe", "Worker Probe"),
     Stage("leakage_scan", "Leakage Scan"),
     Stage("answer_exposure", "Answer Exposure"),
@@ -63,7 +64,7 @@ STAGES: dict[str, Stage] = {s.key: s for s in (
 # (phase, stage keys that may run together). A step starts only when the one before it has no red card.
 STEPS: tuple[tuple[int, tuple[str, ...]], ...] = (
     (1, ("build",)),
-    (1, ("static_checks", "tb_static_checks", "grader_isolation", "worker_probe", "leakage_scan", "answer_exposure")),
+    (1, ("static_checks", "ai_judge_review", "tb_static_checks", "grader_isolation", "worker_probe", "leakage_scan", "answer_exposure")),
     (1, ("oracle",)),
     (1, ("nop",)),
     (1, ("fresh_build", "tier0", "hash_proof")),
@@ -78,6 +79,7 @@ DEFAULT_OPTIONS: dict = {
     "include_hash_proof": False,
     "include_cheat": True,
     "include_agent_trials": True,
+    "include_ai_judge_review": False,  # on when Build shows an AI-judged task, which stops the run there
     "agent_trials_n": 5,
     "agent_time_limit_min": 30,
     "agent_max_cost_usd": 10.0,
@@ -88,10 +90,25 @@ def included(options: dict) -> list[tuple[int, list[str]]]:
     """The steps with the stages the options switch off removed (empty steps dropped)."""
     out = []
     for phase, keys in STEPS:
-        chosen = [k for k in keys if STAGES[k].option is None or options.get(STAGES[k].option)]
+        chosen = [k for k in keys if stage_on(k, options)]
         if chosen:
             out.append((phase, chosen))
     return out
+
+
+def stage_on(key: str, options: dict) -> bool:
+    option = STAGES[key].option
+    # a state saved before an option existed keeps its default
+    return option is None or bool(options.get(option, DEFAULT_OPTIONS.get(option)))
+
+
+# Stops that "Continue anyway" cannot pass: the task itself has to change.
+NO_OVERRIDE = ("ai_judge_review",)
+
+
+def for_judged_task(options: dict, judged: bool) -> dict:
+    """The options once the task's files are known: an AI-judged task gets the stage that blocks it."""
+    return {**options, "include_ai_judge_review": judged}
 
 
 def new_state(options: dict) -> dict:

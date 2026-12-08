@@ -8,7 +8,7 @@ from app.config import get_settings
 from sqlalchemy.orm import object_session
 
 from app.models import LlmSpend, Run, Submission
-from app.services import ai_audit, cheat_patterns, cost_tables, ctrf_validation, grader_isolation, image_inventory, network_policy, result_rules, second_opinion, solution_variants, verifier_report, versions, web_use
+from app.services import ai_audit, ai_judge, cheat_patterns, cost_tables, ctrf_validation, grader_isolation, image_inventory, network_policy, result_rules, second_opinion, solution_variants, verifier_report, versions, web_use
 from app.services.harbor_runner import CODEX_BAKE_NOTE_MARKER
 from app.services.task_config import TaskConfig
 from app.services.tier2 import memory as tier2_memory
@@ -34,6 +34,7 @@ from app.schemas import (
     RubricCheckResult,
     VariantProbeResult,
     WeakProbeResult,
+    AiJudgeReviewResult,
     EdgeCasesResult,
     LeakageScanResult,
     OracleRunsResult,
@@ -606,6 +607,18 @@ def _weak_probe_result(run: Run | None, second: Run | None = None) -> WeakProbeR
     return WeakProbeResult(status=run.status, logs=run.logs, second_opinion=view)  # type: ignore[arg-type]
 
 
+def _ai_judge_review_result(submission: Submission) -> AiJudgeReviewResult:
+    root = Path(submission.extracted_path) if submission.extracted_path else None
+    found = ai_judge.detect(root) if root and root.is_dir() else {"judged": False}
+    checked = _get_run(submission, ai_judge.SCAN_KIND) is not None
+    if not found["judged"]:
+        return AiJudgeReviewResult(status="passed" if checked else "not-run", checked=checked)
+    return AiJudgeReviewResult(
+        status="failed", checked=checked, judged=True, files=found["files"], models=found["models"],
+        material=ai_judge.material(root, found["files"]),
+    )
+
+
 def _edge_cases_result(run: Run | None, second: Run | None = None) -> EdgeCasesResult:
     if run is None:
         return EdgeCasesResult(status="not-run", logs=None)
@@ -818,6 +831,7 @@ def to_schema(submission: Submission) -> SubmissionSchema:
         variant_probe=_variant_probe_result(_get_run(submission, "variant_probe")),
         weak_probe=_weak_probe_result(_get_run(submission, "weak_probe"), _get_run(submission, second_opinion.WEAK_PROBE)),
         edge_cases=_edge_cases_result(_get_run(submission, "edge_cases"), _get_run(submission, second_opinion.EDGE_CASES)),
+        ai_judge_review=_ai_judge_review_result(submission),
         static_checks=_static_checks_result(_get_run(submission, "static_checks")),
         tb_static_checks=_tb_static_checks_result(_get_run(submission, "tb_static_checks")),
         grader_isolation=_grader_isolation_result(submission),
@@ -1584,6 +1598,10 @@ def build_summary_markdown(
         *([f"  - Under CPU load: {schema.oracle.stress_note}"] if schema.oracle.stress_note else []),
         f"- Nop: {_fmt_status(schema.nop.status)}"
         + (f" (reward={schema.nop.reward})" if schema.nop.reward is not None else ""),
+        *(
+            [f"- AI Judge Check: BLOCKED. {ai_judge.BLOCKED} ({', '.join(schema.ai_judge_review.files)})."]
+            if schema.ai_judge_review.judged else []
+        ),
         f"- Sufficiency: {_fmt_status(schema.sufficiency.status)}"
         + (
             f" (the first judge failed it; cleared by a second opinion from {schema.sufficiency.decided_by})"

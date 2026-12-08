@@ -13,7 +13,7 @@ from app.config import get_settings
 from app.db import get_db
 from app.models import LlmSpend, Run, Submission
 from app.schemas import SubmissionListItem, SubmissionSchema, UploadResponse
-from app.services import ai_audit, budget, cost_tables, evidence_package, generators, redaction, grader_isolation, pipeline, second_opinion, solution_variants, submission_diff, submission_service, task_runner, verifier_soak, versioning, versions
+from app.services import ai_audit, ai_judge, budget, cost_tables, evidence_package, generators, redaction, grader_isolation, pipeline, second_opinion, solution_variants, submission_diff, submission_service, task_runner, verifier_soak, versioning, versions
 from app.services.llm import pricing as llm_pricing
 from app.workers import task_queue
 
@@ -1146,9 +1146,19 @@ def run_grader_isolation(submission_id: str, db: Session = Depends(get_db)) -> d
     return submission_service._grader_isolation_result(submission).model_dump()
 
 
+def _require_ai_judge_review(submission_id: str, db: Session) -> None:
+    """A task a model grades runs no agents at all (services/ai_judge.py: not accepted, no override)."""
+    submission = db.get(Submission, submission_id)
+    if submission is None or submission.extracted_path is None:
+        return
+    if ai_judge.is_judged(Path(submission.extracted_path)):
+        raise HTTPException(status_code=409, detail=ai_judge.BLOCKED)
+
+
 def _require_grader_isolation(submission_id: str, db: Session) -> None:
-    """When GRADER_ISOLATION_ENFORCE is on, a stage that runs agents waits until the gate passes or a
-    reviewer rules on it. Off by default: nothing is blocked."""
+    """The gates every stage that runs agents waits for: no AI judge in the task, and, when
+    GRADER_ISOLATION_ENFORCE is on, the Grader Isolation gate (off by default)."""
+    _require_ai_judge_review(submission_id, db)
     if not settings.grader_isolation_enforce:
         return
     submission = db.get(Submission, submission_id)
@@ -1347,6 +1357,11 @@ def get_evidence_bundle(submission_id: str, db: Session = Depends(get_db)) -> Re
             "second_opinion": schema.sufficiency.second_opinion,
             "report": schema.sufficiency.logs,
         },
+        "ai_judge_review": {
+            "judged": schema.ai_judge_review.judged,
+            "status": schema.ai_judge_review.status,
+            "files": schema.ai_judge_review.files,
+        },
         "edge_cases": {
             "status": schema.edge_cases.status,
             "not_run": schema.edge_cases.status == "not-run",
@@ -1515,6 +1530,22 @@ class AiDetectionDecision(BaseModel):
     ruling: str  # approved | disapproved
     adjudicator: str
     reason: str
+
+
+@router.post("/submissions/{submission_id}/ai-judge-scan")
+def scan_for_ai_judge(submission_id: str, db: Session = Depends(get_db)) -> dict:
+    """Look in the task's tests/ for a model judge (free, no Docker, no model) and record that it was checked.
+    A judged task is blocked whether or not anyone runs this."""
+    submission, task_root = _task_root_for(submission_id, db)
+    run = db.query(Run).filter_by(submission_id=submission_id, kind=ai_judge.SCAN_KIND, run_index=0).one_or_none()
+    if run is None:
+        run = Run(submission_id=submission_id, kind=ai_judge.SCAN_KIND, run_index=0)
+        db.add(run)
+    run.status, run.reward, run.logs = "passed", 1, json.dumps(ai_judge.detect(task_root))
+    run.finished_at = datetime.now(UTC)
+    db.commit()
+    db.refresh(submission)
+    return submission_service._ai_judge_review_result(submission).model_dump()
 
 
 @router.put("/submissions/{submission_id}/ai-detection-decision")

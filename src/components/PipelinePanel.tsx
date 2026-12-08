@@ -161,11 +161,22 @@ export function PipelinePanel({ id, onChange }: { id: string; onChange: () => vo
               </li>
             ))}
           </ul>
-          <p className="text-xs">
-            Check it on its card. After a re-run or a second opinion, press Resume. To carry on
-            without that, record who decided and why:
-          </p>
-          <div className="flex flex-wrap items-center gap-2">
+          {data.stop.stages.includes("ai_judge_review") ? (
+            <p className="text-xs">
+              This one cannot be skipped: AI judges are not accepted. The task has to use code tests
+              and be uploaded again.
+            </p>
+          ) : (
+            <p className="text-xs">
+              Check it on its card. After a re-run or a second opinion, press Resume. To carry on
+              without that, record who decided and why:
+            </p>
+          )}
+          <div
+            className={`flex flex-wrap items-center gap-2 ${
+              data.stop.stages.includes("ai_judge_review") ? "hidden" : ""
+            }`}
+          >
             <Input
               className="h-8 w-40"
               placeholder="Your name"

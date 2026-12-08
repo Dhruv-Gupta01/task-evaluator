@@ -197,7 +197,7 @@ def test_every_stage_can_be_started_with_arguments_the_endpoints_accept(monkeypa
     monkeypatch.setattr(api, "stages_api", Recorder())
     for key in pipeline.STAGES:
         asyncio.run(api.start_stage(None, "s1", key, pipeline.DEFAULT_OPTIONS))
-    assert len(calls) == len(pipeline.STAGES)
+    assert len(calls) == len(pipeline.STAGES) - 1  # the AI judge review waits for a person and starts nothing
 
 
 # ---- reading real cards -------------------------------------------------------------------------

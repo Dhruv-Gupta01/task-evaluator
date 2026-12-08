@@ -340,6 +340,16 @@ export interface PipelineView {
   amber: Record<string, string>; // cards to show as "needs a look", with why
 }
 
+// Whether a model grades the task. If one does, the task is blocked: AI judges are not accepted.
+export interface AiJudgeReviewResult {
+  status: StageStatus;
+  checked: boolean;
+  judged: boolean;
+  files: string[];
+  models: string[];
+  material: { file: string; text: string; clipped: boolean }[];
+}
+
 export interface SecondOpinionModels {
   default: string;
   reasoning_effort: string;
@@ -1260,6 +1270,7 @@ export interface Submission {
   variant_probe: VariantProbeResult;
   weak_probe: WeakProbeResult;
   edge_cases: EdgeCasesResult;
+  ai_judge_review: AiJudgeReviewResult;
   static_checks: StaticChecksResult;
   tb_static_checks: TbStaticChecksResult;
   grader_isolation: GraderIsolationResult;
@@ -1577,6 +1588,10 @@ export const api = {
   pipelineCancel: (id: string) =>
     fetch(`${API_BASE_URL}/submissions/${id}/pipeline/cancel`, { method: "POST" }).then(
       handle<unknown>,
+    ),
+  aiJudgeScan: (id: string) =>
+    fetch(`${API_BASE_URL}/submissions/${id}/ai-judge-scan`, { method: "POST" }).then(
+      handle<AiJudgeReviewResult>,
     ),
   containerSlots: () =>
     fetch(`${API_BASE_URL}/container-slots`).then(

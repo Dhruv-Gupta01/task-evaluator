@@ -480,6 +480,12 @@ Advisory warning lines read from the stored runs, shown in the Results review bo
 
 ---
 
+## AI-judged tasks
+
+Not accepted. A task a model grades is detected by plain code (the AI Judge Check card, with a Check button) and blocked: a failing Static Check, no agent trials or cheat stages, and Run all stops there with no way past. There is no approval; the task has to use code tests.
+
+---
+
 ## Run all checks
 
 One button on the submission page runs every check: first those that use no model (Build, static checks, Oracle, Nop, Fresh Build, Tier 0, the CPU-load Oracle), then those that do (judges, probes, cheat tiers and trial, Agent Trials). The first red card stops the run; amber ones ("needs a look") are noted and it carries on. After a stop: re-run the card or take a second opinion and press Resume, or Continue anyway with a name and reason. `GET /submissions/{id}/pipeline`, `POST .../pipeline/start|resume|continue|cancel`.

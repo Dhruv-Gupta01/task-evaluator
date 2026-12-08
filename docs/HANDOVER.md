@@ -341,6 +341,8 @@ image per submission. Clean up with `docker image prune -a` and by deleting old 
 
 ## 6. Day-to-day operation
 
+**AI-judged tasks.** Not accepted: a task graded by a model is blocked (red AI Judge Check card, no approval, no override). The author has to replace the judge with code tests.
+
 **Run all checks.** On a submission's page, "Run all" runs everything: checks without a model first, then those with one. It stops at the first red card. Fix or check it, then press Resume, or Continue anyway with your name and reason. Amber means worth reading, not a failure. It keeps running if the page is closed. Hash Proof is off unless ticked.
 
 - **Start**: Docker Desktop, then `docker compose up -d`, then the backend and frontend commands

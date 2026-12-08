@@ -1,0 +1,16 @@
+# Reward Kit judge: a model reads /app/answer.md against these criteria. REWARDKIT_JUDGE overrides the model.
+[judge]
+judge = "anthropic/claude-haiku-5-5"
+files = ["/app/answer.md"]
+timeout = 200
+
+[[criterion]]
+name = "explains_429"
+description = "The answer correctly says that status 429 means too many requests, i.e. the client is being rate limited."
+
+[[criterion]]
+name = "uses_retry_after"
+description = "The answer tells the script to wait before retrying and to use the Retry-After response header to decide how long."
+
+[scoring]
+aggregation = "all-pass"

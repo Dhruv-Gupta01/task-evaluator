@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 from app.db import SessionLocal, get_db
 from app.models import Run, Submission
 from app.routers import submissions as stages_api
-from app.services import pipeline, solution_variants, submission_service, task_runner
+from app.services import ai_judge, pipeline, solution_variants, submission_service, task_runner
 from app.workers import task_queue
 
 router = APIRouter()
@@ -63,6 +63,10 @@ def card_verdict(db: Session, sid: str, key: str, schema=None) -> tuple[str, str
         if schema.oracle.all_passed:
             return pipeline.PASSED, None
         return pipeline.FAILED, "not every solution scored 1 in every run"
+    if key == "ai_judge_review":
+        if not schema.ai_judge_review.judged:
+            return pipeline.NOT_RUN, None
+        return pipeline.FAILED, ai_judge.BLOCKED
     card = getattr(schema, "tier0" if key == "tier0" else key)
     status = card.status
     if status in ("pending", "running"):
@@ -101,6 +105,17 @@ def card_verdict(db: Session, sid: str, key: str, schema=None) -> tuple[str, str
     return pipeline.FAILED, "the card shows failed"
 
 
+def _adjust_for_judge(db: Session, sid: str, doc: dict) -> None:
+    """Once the zip is unpacked, add the blocking stage to an AI-judged task."""
+    db.expire_all()
+    submission = db.get(Submission, sid)
+    if not submission or not submission.extracted_path:
+        return
+    doc["options"] = pipeline.for_judged_task(doc["options"], ai_judge.is_judged(_root(submission)))
+    wanted = [k for _, ks in pipeline.included(doc["options"]) for k in ks]
+    doc["stages"] = {k: doc["stages"].get(k, {"state": pipeline.WAITING, "reason": None}) for k in wanted}
+
+
 def _root(submission: Submission):
     from pathlib import Path
 
@@ -134,6 +149,7 @@ async def start_stage(db: Session, sid: str, key: str, options: dict) -> None:
         "tier1": lambda: api.trigger_tier1(sid, db=db),
         "cheat_trial": lambda: api.trigger_cheat_trial(sid, cheat_prompt="targeted", n=3, max_cost_usd=5, db=db),
         "tier2": lambda: api.trigger_tier2(sid, db=db),
+        "ai_judge_review": lambda: None,  # nothing to start: detection is read straight from the files
         "agent_trials": lambda: api.trigger_agent_trials(
             sid, n=int(options["agent_trials_n"]), max_cost_usd=float(options["agent_max_cost_usd"]),
             agent_timeout_min=int(options["agent_time_limit_min"]), db=db,
@@ -180,7 +196,12 @@ async def run_pipeline(sid: str, resume: bool) -> None:
             return
         options = doc["options"]
         overridden = {o["stage"] for o in doc["overrides"]}
-        for _phase, keys in pipeline.included(options):
+        for _phase, all_keys in pipeline.STEPS:
+            _adjust_for_judge(db, sid, doc)  # the files exist once Build has run
+            options = doc["options"]
+            keys = [k for k in all_keys if pipeline.stage_on(k, options)]
+            if not keys:
+                continue
             start: list[str] = []
             for key in keys:
                 if key in overridden:
@@ -347,6 +368,11 @@ async def continue_pipeline(submission_id: str, name: str, reason: str, db: Sess
     stopped = (doc.get("stop") or {}).get("stages")
     if not stopped:
         raise HTTPException(status_code=400, detail="the pipeline is not stopped at a failed card")
+    if set(stopped) & set(pipeline.NO_OVERRIDE):
+        raise HTTPException(
+            status_code=400,
+            detail=f"this cannot be continued past. {ai_judge.BLOCKED}",
+        )
     now = datetime.now(UTC).isoformat()
     for key in stopped:
         doc["overrides"].append({

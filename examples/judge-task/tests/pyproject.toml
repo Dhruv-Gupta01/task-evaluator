@@ -1,0 +1,9 @@
+# The verifier's own dependencies, locked in uv.lock. Only the Reward Kit group is installed.
+[project]
+name = "smoke-task-verifier"
+version = "0.0.0"
+requires-python = ">=3.13,<3.14"
+dependencies = []
+
+[dependency-groups]
+rewardkit = ["harbor-rewardkit==0.2.4"]
