@@ -813,7 +813,10 @@ for a in "$@"; do
       txt|md|log|json|jsonl|csv|tsv|yaml|yml|xml|html)
         # unchanged since before the solution ran: not its output
         grep -qxF -- "$(cksum "$f")" "$before" && continue
-        tr '0123456789' '1234567890' < "$f" > "$f.rot" && mv "$f.rot" "$f" && k=$((k+1)) ;;
+        # count a file only when the rotation really changed it: an empty file or one with no digits is not
+        # an output this probe can damage (found on rollup-drift-repair, whose wal.log ends up empty)
+        tr '0123456789' '1234567890' < "$f" > "$f.rot"
+        if cmp -s "$f" "$f.rot"; then rm -f "$f.rot"; else mv "$f.rot" "$f" && k=$((k+1)); fi ;;
     esac
   done < <(find "$a" -type f 2>/dev/null)
 done
