@@ -1,5 +1,5 @@
 // The two ways to move between stages: the progress gauge on top and the rail on the left.
-import { Fragment } from "react";
+import { Fragment, useState } from "react";
 import { STATE_WORD, type Stage, type State } from "@/lib/console/stages";
 import { cn } from "@/lib/utils";
 import { FILL, StatusGlyph } from "./primitives";
@@ -17,17 +17,24 @@ export function ProgressGauge({
   selected: string;
   onSelect: (key: string) => void;
 }) {
+  // The name under the bar: the stage the pointer or keyboard is on, else the selected one.
+  const [near, setNear] = useState<string | null>(null);
+  const shown = near ?? selected;
+  const half = stages.length / 2;
   return (
     <>
-      <div className="mt-3 flex h-5 gap-0.5">
+      <div className="mt-3 mb-5 flex h-5 gap-0.5" onMouseLeave={() => setNear(null)}>
         {stages.map((s, i) => (
           <Fragment key={s.key}>
             {i > 0 && stages[i - 1].phase !== s.phase && <span className="w-2 shrink-0" />}
             <button
               type="button"
               onClick={() => onSelect(s.key)}
-              title={`${s.label}: ${STATE_WORD[s.state]}`}
+              onMouseEnter={() => setNear(s.key)}
+              onFocus={() => setNear(s.key)}
+              onBlur={() => setNear(null)}
               aria-label={`${s.label}: ${STATE_WORD[s.state]}`}
+              aria-current={s.key === selected || undefined}
               className="group relative h-5 min-w-1.5 flex-1"
             >
               <span
@@ -39,11 +46,25 @@ export function ProgressGauge({
                     : "inset-y-1.5 group-hover:inset-y-[3px]",
                 )}
               />
+              {s.key === shown && (
+                <span
+                  aria-hidden
+                  className={cn(
+                    "pointer-events-none absolute top-full z-10 mt-1 whitespace-nowrap text-xs font-medium text-ink",
+                    i < half ? "left-0" : "right-0",
+                  )}
+                >
+                  {s.label}
+                  <span className="ml-1.5 font-normal text-ink-3">
+                    {STATE_WORD[s.state].toLowerCase()}
+                  </span>
+                </span>
+              )}
             </button>
           </Fragment>
         ))}
       </div>
-      <div className="mt-1.5 flex flex-wrap gap-x-4 text-xs text-ink-3">
+      <div className="flex flex-wrap gap-x-4 text-xs text-ink-3">
         {ORDER.map((state) => {
           const n = stages.filter((s) => s.state === state).length;
           return n ? (
