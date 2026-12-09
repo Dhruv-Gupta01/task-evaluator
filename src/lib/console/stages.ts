@@ -203,8 +203,10 @@ export function buildStages(sub: Submission, pipeline?: PipelineView): Stage[] {
     ) {
       stage.state = "live";
     }
+    // The backend lists a card here only when its verdict is "needs a look", including some whose stored status is
+    // failed (a tier that never ran, a TB check that could not run), so it overrides "fail" as the classic page does.
     const amber = pipeline?.amber?.[key];
-    if (amber && stage.state !== "fail" && stage.state !== "live") {
+    if (amber && stage.state !== "live") {
       stage.state = "look";
       stage.notes = [amber, ...stage.notes];
     }

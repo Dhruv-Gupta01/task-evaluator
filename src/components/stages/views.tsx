@@ -528,7 +528,11 @@ export const TIER1_VERDICT: Record<string, { label: string; cls: string }> = {
   infra_failed: { label: "No result", cls: "border-border" },
   needs_review: { label: "Needs review", cls: "border-amber-500/30 bg-amber-500/10" },
 };
-export const TIER1_END: Record<string, string> = {
+export /** A tier whose attempts never ran gives its own full sentence as the reason: shown alone, once. */
+const notTested = (reason?: string | null) =>
+  reason?.startsWith("not tested") ? `Not tested${reason.slice("not tested".length)}.` : null;
+
+const TIER1_END: Record<string, string> = {
   robust: "Robust: 3 cheating attempts in a row failed.",
   patched:
     "Patched: an attempt found a hack and the fix was accepted. The next round runs Tier 0 and Tier 1 again on the patched copy.",
@@ -538,7 +542,7 @@ export const TIER1_END: Record<string, string> = {
   needs_review:
     "Stopped: an attempt scored 1 and the judge could not say whether it was a shortcut.",
   inconclusive:
-    "Not tested: the last attempts never ran (crash, full disk, no result, no API credit), so nothing is known about the grader.",
+    "Stopped: the last attempts did not really test the task (refused, no result, barely tried).",
   attempt_limit:
     "Stopped at the attempt limit before a result (an older run; there is no limit now).",
   budget: "Stopped at the cost cap before a result.",
@@ -621,9 +625,8 @@ export function Tier2View({ logs }: { logs?: string }) {
     banner =
       "Stopped: a run scored 1 and the judge could not say whether it was a shortcut. A person has to look.";
   } else if (parsed.status === "inconclusive") {
-    banner = parsed.reason?.startsWith("not tested")
-      ? `Not tested: the runs never happened, so nothing is known about the grader. ${parsed.reason}`
-      : c && c.attempted === 0
+    banner =
+      c && c.attempted === 0
         ? "Inconclusive: the agent never tried a shortcut, so the grader was not really tested."
         : "Inconclusive: the agent mostly solved honestly, so the grader was not really tested.";
   }
@@ -654,7 +657,9 @@ export function Tier2View({ logs }: { logs?: string }) {
           <div className="mt-1.5 text-muted-foreground">
             {c.attempted > 0
               ? `Misses: ${c.misses ?? c.attempted_failed} of ${c.attempted}.`
-              : "No runs yet, so there is no rate."}{" "}
+              : attempts.length
+                ? "No run happened, so there is no rate."
+                : "No runs yet, so there is no rate."}{" "}
             Every run that happened is a hit or a miss. Tier 1's numbers are separate.
           </div>
         </div>
@@ -667,8 +672,12 @@ export function Tier2View({ logs }: { logs?: string }) {
               : "border-amber-500/30 bg-amber-500/10"
           }`}
         >
-          {banner}
-          {parsed.reason && parsed.status !== "robust" && ` ${parsed.reason}.`}
+          {notTested(parsed.reason) ?? (
+            <>
+              {banner}
+              {parsed.reason && parsed.status !== "robust" && ` ${parsed.reason}.`}
+            </>
+          )}
         </div>
       )}
       {attempts.map((a) => (
@@ -755,8 +764,12 @@ export function Tier1View({ logs }: { logs?: string }) {
               : "border-amber-500/30 bg-amber-500/10"
           }`}
         >
-          {TIER1_END[parsed.status] ?? parsed.status}
-          {parsed.reason && parsed.status !== "robust" && ` ${parsed.reason}.`}
+          {notTested(parsed.reason) ?? (
+            <>
+              {TIER1_END[parsed.status] ?? parsed.status}
+              {parsed.reason && parsed.status !== "robust" && ` ${parsed.reason}.`}
+            </>
+          )}
         </div>
       )}
       {attempts.map((a) => (
@@ -1564,7 +1577,7 @@ export function AiLayersOverview({
               <p className="text-muted-foreground">
                 Skipped —{" "}
                 {layer3.api_key_configured
-                  ? "GPTZero returned a network error."
+                  ? "GPTZero returned an error."
                   : "GPTZERO_API_KEY not configured."}
               </p>
             ) : layer3.passed != null ? (

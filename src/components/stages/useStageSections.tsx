@@ -700,7 +700,7 @@ export function useStageSections(id: string, data: Submission | undefined, inval
                   <div className="rounded-md border border-amber-500/30 bg-amber-500/10 p-2.5 text-xs text-amber-700 dark:text-amber-400">
                     Skipped —{" "}
                     {report.api_key_configured
-                      ? "GPTZero returned a network error"
+                      ? "GPTZero returned an error"
                       : "GPTZERO_API_KEY not configured"}
                     . Not a pass/fail result.
                   </div>
