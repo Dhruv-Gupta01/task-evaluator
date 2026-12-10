@@ -2068,6 +2068,12 @@ export function RegradeView({ logs }: { logs?: string }) {
                     model: {it.classification.classification}
                     {it.classification.confidence === "low" && " (low confidence)"}
                     {it.classification.reason && <> - {it.classification.reason}</>}
+                    {it.classification.explanation && (
+                      <details className="mt-0.5 text-muted-foreground">
+                        <summary className="cursor-pointer">why</summary>
+                        <div className="whitespace-pre-wrap">{it.classification.explanation}</div>
+                      </details>
+                    )}
                   </div>
                 )}
               </li>

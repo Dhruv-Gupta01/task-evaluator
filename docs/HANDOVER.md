@@ -199,7 +199,9 @@ is written on the host (see section 7). [PLATFORM.md section 15](PLATFORM.md#15-
   does not score as 0, and `harbor lint` findings.
 - **Regrade**: re-scores saved trials with the latest grader (`harbor job regrade`), without a new agent run.
   It lists tests a saved run reported that the regraded run no longer does, and with "Ask a model" (off by
-  default, up to 12 judge calls, counted in the budget) labels each changed reward expected, unexpected or unclear.
+  default, up to 12 judge calls, counted in the budget) labels each changed reward expected, unexpected or unclear,
+  following upstream's regrade-analysis prompt: the model reads the full diff between the two uploads, the tests,
+  both runs' verifier output, the agent's whole transcript and its handed-in files, and explains its verdict.
 - **Harbor 0.28.0** is the tested version everywhere (moved from 0.26.0 to 0.27.0 on 2026-12-04 and to 0.28.0 on 2026-12-06, which renamed `harbor run --n-attempts` to `--n-samples`, handled by `harbor_runner._samples_flag`; results matched on Oracle, Nop, regrade and lint); `GET /versions` warns about any other.
 - **Tier logs and cost**: tier logs record the reasoning effort actually sent (none for Haiku 4.5),
   and Haiku 4.5 spend is priced and counted against the budget.

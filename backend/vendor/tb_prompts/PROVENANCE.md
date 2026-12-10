@@ -60,3 +60,14 @@ directory, and update the commit hash above.
 - `existing-tasks.md` -- one line per folder under upstream `tasks/` (51) and `legacy/` (104) at `3ed8cf9` (2026-11-30): name, category / subcategory from `task.toml`, first sentence of `instruction.md` (the canary comment upstream now puts first is skipped). Rebuilt on 2026-12-02 by `backend/scripts/build_existing_tasks.py --commit <sha>` (or `--repo-dir <checkout>`); before that it listed only the 66 `tasks/` at `504c312`, so an idea that repeated a retired task looked new. Upstream moved 15 frontier-saturated tasks to `legacy/` on 2026-11-21 and removed `mteb-leaderboard` on 2026-11-25. `generators.proposal_prompt` puts it before `# Task proposal to evaluate`.
 
 The three files above were copied byte for byte from the post-fixes branch (2026-11-28).
+
+## regrade-analysis.txt (added 2026-12-10)
+
+Copied verbatim from `docs/prompts/regrade-analysis.txt` at `d67599388f60e132642ea8b428f31a2f7e3268cc`
+(the file last changed upstream in `28f34a9`, 2026-09-28, with `/regrade`). Upstream gives it to an agent that
+reads the evidence from files in `/app`. The platform's Regrade "Ask a model" step
+(`app/services/regrade_classifier.py`) makes one model call per changed trial instead, with the evidence inline,
+so it does not send this file as is: it takes the decision rules (from "Then decide the verdict:" up to "Write your
+findings") out of it at run time and asks for upstream's `verdict` / `summary` / `explanation`. Refreshing this file
+therefore updates the rules the platform's judge follows.
+

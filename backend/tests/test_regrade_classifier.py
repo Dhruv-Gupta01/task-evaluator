@@ -215,7 +215,8 @@ def test_without_the_option_no_model_is_called(world, monkeypatch):
 def test_with_the_option_each_changed_trial_gets_a_label_and_the_summary_counts_them(world, monkeypatch):
     seen = {}
 
-    async def fake(items, changes):
+    async def fake(items, changes, old_root=None, new_root=None):
+        seen["roots"] = (old_root, new_root)
         seen["changes"] = changes
         return [{**i, "classification": {"classification": "unexpected", "confidence": "high", "reason": "no fix explains it"}} for i in items]
 
@@ -232,7 +233,8 @@ def test_with_the_option_each_changed_trial_gets_a_label_and_the_summary_counts_
 def test_for_the_same_upload_the_model_is_told_nothing_in_the_task_changed(world, monkeypatch):
     seen = {}
 
-    async def fake(items, changes):
+    async def fake(items, changes, old_root=None, new_root=None):
+        seen["roots"] = (old_root, new_root)
         seen["changes"] = changes
         return items
 
@@ -326,3 +328,75 @@ def test_a_plain_regrade_still_runs_when_the_budget_is_used_up(client, monkeypat
     c, seen, router = client
     monkeypatch.setattr(router.budget, "judge_exceeded_message", lambda db: "the monthly limit is reached")
     assert c.post("/submissions/s1/regrade").status_code == 202
+
+
+# ---- the fuller evidence (upstream's regrade-analysis.txt, 2026-12-10) ------------------------
+
+def _saved_trial(root: Path, stdout: str, transcript_msg: str) -> Path:
+    trial = root / "t__abc"
+    (trial / "verifier").mkdir(parents=True)
+    (trial / "agent").mkdir()
+    (trial / "artifacts" / "app").mkdir(parents=True)
+    (trial / "verifier" / "test-stdout.txt").write_text(stdout)
+    (trial / "verifier" / "reward.txt").write_text("0\n")
+    (trial / "artifacts" / "app" / "out.json").write_text('{"total": 41}\n')
+    (trial / "agent" / "trajectory.json").write_text(json.dumps({"steps": [
+        {"source": "agent", "message": transcript_msg, "tool_calls": []}]}))
+    return trial
+
+
+def test_the_rules_come_from_the_vendored_upstream_prompt():
+    rules = regrade_classifier.decision_rules()
+    assert rules.startswith("- An outcome is expected") and "cheat_trial" in rules and "regrade_error" in rules
+    assert rules in regrade_classifier.SYSTEM
+    assert "Write your findings" not in rules  # upstream's file-output instructions are not sent
+    for key in ('"verdict"', '"summary"', '"explanation"'):
+        assert key in regrade_classifier.SYSTEM
+
+
+def test_the_rules_fall_back_when_the_prompt_is_missing(monkeypatch, tmp_path):
+    monkeypatch.setattr(regrade_classifier, "PROMPT_FILE", tmp_path / "missing.txt")
+    assert regrade_classifier.decision_rules() == regrade_classifier._FALLBACK_RULES
+
+
+def test_the_evidence_has_the_diff_tests_verifier_output_transcript_and_handed_in_files(tmp_path):
+    old_root, new_root = tmp_path / "old", tmp_path / "new"
+    make_task(old_root, test_py="def test_total():\n    assert total == 40\n")
+    make_task(new_root, test_py="def test_total():\n    assert total == 41\n")
+    saved = _saved_trial(tmp_path / "saved", "FAILED test_total - assert 41 == 40", "I computed the total as 41.")
+    regraded = tmp_path / "regraded" / "t__abc"
+    (regraded / "verifier").mkdir(parents=True)
+    (regraded / "verifier" / "test-stdout.txt").write_text("1 passed")
+    it = item(source_dir=str(saved), regraded_dir=str(regraded))
+    text = regrade_classifier.build_evidence(it, CHANGES, old_root, new_root)
+    for must in ("TASK DIFF", "-    assert total == 40", "+    assert total == 41", "task-after/tests/test_outputs.py",
+                 "INSTRUCTION THE AGENT WORKED FROM", "TESTS NOW", "FAILED test_total - assert 41 == 40", "1 passed",
+                 "I computed the total as 41.", "artifacts/app/out.json", '{"total": 41}', "CHEAT TRIAL: no"):
+        assert must in text, must
+
+
+def test_a_regrade_with_no_reward_is_named_a_regrade_error():
+    text = regrade_classifier.build_evidence(item(change="now_no_score", old=1.0, new=None), CHANGES)
+    assert "REGRADE ERROR" in text
+
+
+def test_upstreams_answer_keys_are_read_and_the_explanation_kept(monkeypatch):
+    use(monkeypatch, ['{"verdict": "unexpected", "confidence": "high", "summary": "a valid solution now fails", '
+                      '"explanation": "test_total expects 41 but the instruction says to round down"}'])
+    got = asyncio.run(regrade_classifier.classify_item(item(), CHANGES))
+    assert got == {"classification": "unexpected", "confidence": "high", "reason": "a valid solution now fails",
+                   "explanation": "test_total expects 41 but the instruction says to round down"}
+
+
+def test_the_stage_passes_both_uploads_folders_and_the_trial_folders(world, monkeypatch):
+    seen = {}
+
+    async def fake(items, changes, old_root=None, new_root=None):
+        seen["roots"], seen["items"] = (old_root, new_root), items
+        return items
+
+    monkeypatch.setattr(regrade_classifier, "classify_changes", fake)
+    asyncio.run(task_runner.run_regrade("s1", "agent", "previous", classify=True))
+    old_root, new_root = seen["roots"]
+    assert old_root.name == "old" and new_root.name == "new"
+    assert seen["items"][0]["source_dir"].endswith("t__abc") and seen["items"][0]["kind"] == "agent"

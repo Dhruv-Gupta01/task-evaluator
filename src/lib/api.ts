@@ -740,13 +740,18 @@ export interface RegradeItem {
   classification?: {
     classification: "expected" | "unexpected" | "unclear";
     confidence?: "high" | "low";
+    // One sentence: what changed and why (upstream's `summary`).
     reason?: string;
+    // The longer case, citing tests, verifier output and diff hunks (upstream's `explanation`).
+    explanation?: string;
     error?: string;
   };
 }
 export interface RegradeReport {
   kind?: "agent" | "oracle";
   source?: { submission: string | null; same_upload: boolean };
+  // The [task] version the saved trials ran and this upload's.
+  versions?: { source: string | null; current: string | null };
   items: RegradeItem[];
   summary?: {
     total: number;

@@ -1512,7 +1512,7 @@ def regrade_version_skip(src: Submission | None, submission: Submission) -> str 
     )
 
 
-def _regrade_item(job: Path, source_dir: Path | None, outcome: "harbor_runner.TrialOutcome") -> dict:
+def _regrade_item(job: Path, source_dir: Path | None, outcome: "harbor_runner.TrialOutcome", kind: str = "agent") -> dict:
     """One saved trial's reward before and after the regrade."""
     old_reward = None
     old_grader_error = False
@@ -1544,6 +1544,10 @@ def _regrade_item(job: Path, source_dir: Path | None, outcome: "harbor_runner.Tr
     return {
         "trial": source_dir.name if source_dir else "(unknown)",
         "job": job.name,
+        "kind": kind,
+        # The saved trial and the regraded one, for the "Ask a model" step's evidence (regrade_classifier).
+        "source_dir": str(source_dir) if source_dir else None,
+        "regraded_dir": str(outcome.trial_dir) if outcome.trial_dir else None,
         "old_tests": old_ctrf.get("tests") if old_ctrf else None,
         "new_tests": new_ctrf.get("tests") if new_ctrf else None,
         "tests_missing": tests_missing,
@@ -1598,7 +1602,7 @@ async def run_regrade(submission_id: str, kind: str = "agent", source: str = "pr
             if result.error:
                 errors.append(f"{job.name}: {result.error[:1500]}")
                 continue
-            items += [_regrade_item(job, source_dir, outcome) for source_dir, outcome in result.trials]
+            items += [_regrade_item(job, source_dir, outcome, kind) for source_dir, outcome in result.trials]
         classified = False
         classify_note = None
         if classify:
@@ -1614,8 +1618,11 @@ async def run_regrade(submission_id: str, kind: str = "agent", source: str = "pr
                         if src is not None and src.id != submission_id and src.extracted_path
                         else None
                     )
+                    # The earlier upload's files (None when this upload is re-scored) and this upload's, so the
+                    # model can read the full diff, the tests and the instruction the agent worked from.
+                    old_root = Path(src.extracted_path) if changes is not None else None
                     with _track_llm_spend(db, submission_id, "regrade_classify"):
-                        items = await regrade_classifier.classify_changes(items, changes)
+                        items = await regrade_classifier.classify_changes(items, changes, old_root, task_root)
                     classified = True
                 except Exception as exc:  # advisory: a model problem must never lose the regrade itself
                     classify_note = f"not classified: {type(exc).__name__}: {exc}"
