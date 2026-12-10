@@ -1,8 +1,8 @@
 # Existing Terminal Bench tasks
 
-Source: upstream `tasks/` and `legacy/` folders at commit 3ed8cf9 (2026-11-30), rebuilt by `backend/scripts/build_existing_tasks.py`. Each line: name (category / subcategory): first sentence of its instruction. A proposal must differ from all of these, including the retired ones.
+Source: upstream `tasks/` and `legacy/` folders at commit d675993 (2026-12-09), rebuilt by `backend/scripts/build_existing_tasks.py`. Each line: name (category / subcategory): first sentence of its instruction. A proposal must differ from all of these, including the retired ones.
 
-## Current tasks (`tasks/`, 51)
+## Current tasks (`tasks/`, 52)
 
 - atrx-vep-crispr (Science / Biology): You are provided with a region of genomic DNA representing the human ATRX locus plus sequence context upstream and downstream of it, coding region join data for the transcript of interest, a list of mutated transcript sequences, a local com...
 - batched-eval-parity (ML / Evaluation): Repair `/app/evalbench/evaluate.py` and its supporting modules so batched evaluation matches the single-example semantics of the local model in `/app/model/`.
@@ -38,6 +38,7 @@ Source: upstream `tasks/` and `legacy/` folders at commit 3ed8cf9 (2026-11-30), 
 - music-harmony (Media / Music): You are provided a music excerpt in /app/Harmony.pdf.
 - nextjs-performance (Software / Frontend): Improve the performance and responsiveness of the warehouse web app in `/app`.
 - ontology-kg-querying (Software / Data engineering): The ArcRail coordination office publishes a shared OWL ontology for railway reporting, and member states submit RDF/Turtle extracts that are meant to follow that ontology and include as much information as their systems provide.
+- orchestral-transcription (Media / Music): Transcribe `/app/audio/excerpt-a.wav` and `/app/audio/excerpt-b.wav` as faithfully as you can into MusicXML files `/app/submissions/excerpt-a.musicxml` and `/app/submissions/excerpt-b.musicxml`.
 - payments-pipeline-fix (Software / Systems): Speed up the worker startup for the financial transaction processing pipeline so overdraft notifications are correct, not missed or duplicated, and arrive within 5s during worker respawns and rolling deploys in fresh containers.
 - photonic-waveguide-routing (Software / Algorithms): Route the photonic waveguides described in `/app/layout_spec.json` and write the waypoint result to `/app/routing_result_1.json`.
 - production-planning (Operations / Supply chain): Use the documentation in `/app/data/README_DBGW.md` and the configuration in `/app/data/config/connections.yaml` together with the provided gateway tool `/app/data/dbgw.py` to inspect the available databases and produce a valid 5-day rollin...

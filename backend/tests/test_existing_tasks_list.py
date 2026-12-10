@@ -16,10 +16,11 @@ def load_script():
 
 def test_the_list_has_current_and_retired_tasks_and_idea_review_reads_it():
     text = generators.EXISTING_TASKS.read_text(encoding="utf-8")
-    assert "## Current tasks (`tasks/`, 51)" in text and "## Retired tasks (`legacy/`, 104" in text
-    assert sum(1 for line in text.splitlines() if line.startswith("- ")) == 155
+    assert "## Current tasks (`tasks/`, 52)" in text and "## Retired tasks (`legacy/`, 104" in text
+    assert sum(1 for line in text.splitlines() if line.startswith("- ")) == 156
     assert "harbor-canary" not in text and "<!--" not in text
     assert "adaptive-rejection-sampler" in text  # a retired task still counts
+    assert "orchestral-transcription" in text  # added upstream 2026-12-09 (01494da)
 
 
 def test_a_task_line_has_its_category_and_first_sentence_without_the_canary(tmp_path):
