@@ -12,4 +12,11 @@ export default defineConfig({
     // nitro/vite builds from this
     server: { entry: "server" },
   },
+  vite: {
+    server: {
+      // backend/storage holds agent output (including index.html files) that changes during runs;
+      // watching it triggers constant page reloads and is slow.
+      watch: { ignored: ["**/backend/**"] },
+    },
+  },
 });
