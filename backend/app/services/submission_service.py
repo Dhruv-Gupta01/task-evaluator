@@ -1373,6 +1373,9 @@ def version_summary_lines(against: str, version: dict) -> str:
         f"{version.get('old_version')} -> {version.get('new_version')} ({version.get('declared_class') or 'not comparable'}).",
         f"- To redo: {version['redo']}",
     ]
+    toml = [c for c in version.get("task_toml_changes") or [] if c.get("class") != "patch"]
+    if toml:
+        lines.append("- task.toml: " + "; ".join(f"{c['change']} ({c['class']})" for c in toml))
     lines += [f"- Warning: {w}" for w in version.get("warnings") or []]
     return "\n".join(lines) + "\n"
 

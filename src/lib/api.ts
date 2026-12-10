@@ -1135,6 +1135,9 @@ export interface VersionChange {
   redo: string;
   locked_changes: string[];
   instruction_diff: string[];
+  // What changed inside task.toml and the class each change calls for (agent/environment major,
+  // verifier minor, the rest patch); absent on results from before this was added.
+  task_toml_changes?: { change: string; class: VersionClass }[];
   warnings: string[];
 }
 

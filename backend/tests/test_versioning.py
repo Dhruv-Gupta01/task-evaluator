@@ -136,3 +136,44 @@ def test_the_changes_endpoint_and_the_evidence_carry_the_version_class(tmp_path)
     assert "## Changes since the earlier upload" in bundle["summary_markdown"]
     assert "declared patch, the files call for major" in bundle["summary_markdown"]
     assert "changes" not in json.loads(get_evidence_bundle("old1", db).body)  # nothing earlier to compare
+
+
+# ---- task.toml, classed by what changed in it (upstream CONTRIBUTING.md, fb1ce8c) ----------------
+
+def _edit_toml(root: Path, old: str, new: str) -> None:
+    text = (root / "task.toml").read_text()
+    assert old in text
+    (root / "task.toml").write_text(text.replace(old, new, 1))
+
+
+def test_an_agent_limit_change_is_major(tmp_path):
+    old, new = pair(tmp_path, "1.0.0", "1.1.0")
+    _edit_toml(new, "[agent]\ntimeout_sec = 600.0", "[agent]\ntimeout_sec = 1200.0")
+    cmp = versioning.compare(old, new)
+    assert cmp["suggested_class"] == "major" and cmp["by_class"]["major"] == ["task.toml"]
+    assert {"change": "[agent] timeout_sec: 600.0 -> 1200.0", "class": "major"} in cmp["task_toml_changes"]
+    assert "declared minor, the files call for major" in text(cmp)
+
+
+def test_an_environment_resource_change_is_major(tmp_path):
+    old, new = pair(tmp_path, "1.0.0", "2.0.0")
+    _edit_toml(new, "cpus = 1", "cpus = 2")
+    cmp = versioning.compare(old, new)
+    assert cmp["suggested_class"] == "major" and versioning.warnings(cmp) == []
+
+
+def test_a_verifier_change_is_minor(tmp_path):
+    old, new = pair(tmp_path, "1.0.0", "1.0.1")
+    _edit_toml(new, "[verifier]\ntimeout_sec = 600.0", "[verifier]\ntimeout_sec = 900.0")
+    cmp = versioning.compare(old, new)
+    assert cmp["suggested_class"] == "minor"
+    assert "declared patch, the files call for minor" in text(cmp)
+
+
+def test_the_build_timeout_and_the_version_itself_are_patch(tmp_path):
+    old, new = pair(tmp_path, "1.0.0", "1.0.1")
+    _edit_toml(new, "build_timeout_sec = 600.0", "build_timeout_sec = 1200.0")
+    cmp = versioning.compare(old, new)
+    assert cmp["suggested_class"] == "patch" and cmp["by_class"]["patch"] == ["task.toml"]
+    assert all(c["class"] == "patch" for c in cmp["task_toml_changes"])
+    assert versioning.warnings(cmp) == []

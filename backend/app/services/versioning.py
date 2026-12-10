@@ -5,6 +5,12 @@ Major: instruction.md or environment/ changed (agents must run again). Minor: te
 changed, the verifier (saved trials can be regraded). Patch: anything else, such as the
 README, task.toml metadata or solution/ (saved results stay valid).
 
+task.toml is classed by what changed in it (`toml_changes`), as upstream Terminal-Bench's
+CONTRIBUTING.md has it since fb1ce8c (2026-12-09): the agent's resource limits and anything else
+under [agent] or [environment] (except environment.build_timeout_sec) are major; [verifier] and
+`artifacts` (verifier resources, what it grades) are minor; the rest ([task] version, [metadata],
+[solution], ...) is patch.
+
 On this branch it feeds the Changes banner (GET /submissions/{id}/changes, `version`) and the evidence summary as
 plain warnings (`warnings`): a declared bump smaller than the files call for, no X.Y.Z version, instruction.md
 changed, and locked items that changed. There is no ruling or named approval: only AI Detection has a manual
@@ -48,6 +54,41 @@ def file_class(rel: str) -> str:
     if rel.startswith("tests/"):
         return "minor"
     return "patch"
+
+
+# task.toml keys that change nothing the agent or the verifier sees, inside a major section.
+_TOML_PATCH_KEYS = {("environment", "build_timeout_sec")}
+
+
+def toml_changes(old: Path, new: Path) -> list[tuple[str, str]]:
+    """(description, class) for each task.toml key that differs, by upstream's release table."""
+    a, b = _toml(old), _toml(new)
+    out: list[tuple[str, str]] = []
+    for section in sorted(set(a) | set(b)):
+        x, y = a.get(section), b.get(section)
+        if x == y:
+            continue
+        if isinstance(x, dict) or isinstance(y, dict):
+            x, y = x if isinstance(x, dict) else {}, y if isinstance(y, dict) else {}
+            keys = [(k, x.get(k), y.get(k)) for k in sorted(set(x) | set(y)) if x.get(k) != y.get(k)]
+        else:
+            keys = [(None, x, y)]
+        for key, before, after in keys:
+            if section in ("agent", "environment") and (section, key) not in _TOML_PATCH_KEYS:
+                cls = "major"
+            elif section in ("verifier", "artifacts"):
+                cls = "minor"
+            else:
+                cls = "patch"
+            name = f"[{section}] {key}" if key is not None else section
+            out.append((f"{name}: {before!r} -> {after!r}", cls))
+    return out
+
+
+def toml_class(old: Path, new: Path) -> str:
+    """The class a task.toml change calls for; patch when nothing in it that matters changed."""
+    found = [cls for _, cls in toml_changes(old, new)]
+    return max(found, key=CLASSES.index) if found else "patch"
 
 
 def suggested_class(changed: list[str]) -> str | None:
@@ -138,12 +179,20 @@ def instruction_diff(old: Path, new: Path, limit: int = 12) -> list[str]:
 
 def compare(old: Path, new: Path) -> dict:
     changed = changed_files(old, new)
-    suggested = suggested_class(changed)
+    toml = toml_changes(old, new) if "task.toml" in changed else []
+    toml_cls = max((c for _, c in toml), key=CLASSES.index) if toml else "patch"
+
+    def cls(f: str) -> str:
+        return toml_cls if f == "task.toml" else file_class(f)
+
+    suggested = max((cls(f) for f in changed), key=CLASSES.index) if changed else None
     old_v, new_v = task_version(old), task_version(new)
     declared = declared_class(old_v, new_v)
     return {
         "changed": changed,
-        "by_class": {c: [f for f in changed if file_class(f) == c] for c in CLASSES},
+        "by_class": {c: [f for f in changed if cls(f) == c] for c in CLASSES},
+        # What changed inside task.toml and the class each change calls for (upstream's release table).
+        "task_toml_changes": [{"change": d, "class": c} for d, c in toml],
         "suggested_class": suggested,
         "old_version": old_v,
         "new_version": new_v,

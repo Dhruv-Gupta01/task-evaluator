@@ -206,6 +206,13 @@ export function ChangesBanner({ changes }: { changes: SubmissionChanges }) {
       {v?.suggested_class && (
         <div className="mt-2 space-y-1 text-xs">
           <div>To redo: {v.redo}</div>
+          {(v.task_toml_changes ?? [])
+            .filter((t) => t.class !== "patch")
+            .map((t) => (
+              <div key={t.change} className="font-mono">
+                task.toml {t.change} ({t.class})
+              </div>
+            ))}
           {v.warnings.map((w) => (
             <div key={w} className="text-amber-700 dark:text-amber-400">
               {w}
