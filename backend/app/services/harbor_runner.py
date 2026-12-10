@@ -1544,11 +1544,13 @@ async def run_check(
     (an automated stand-in for a human task reviewer) unless rubric_path
     points at a custom one (e.g. the TB rubric in vendor/tb_prompts/).
     Different from run_analyze, which grades agent trajectories, not the
-    task itself. Harbor writes <out_dir>/<job_name>/check_report.json. Known
-    limitation: Harbor's own launcher passes the agent's instruction as a
-    shell argument, so a task with a very large environment/ (e.g. vendored
-    dependencies) can hit the OS argument-length limit; the error surfaces
-    in `error` below. The evaluator is Terminus-2, which runs on the host."""
+    task itself. Harbor writes <out_dir>/<job_name>/check_report.json. The
+    evaluator is Terminus-2, which runs on the host and gets its instruction
+    (the rubric prompt plus the task's file tree; the task is copied into the
+    container for it to read) inside Python, never as a shell argument, so the
+    OS argument-length failure the old Claude Code launcher had does not apply.
+    A very large environment/ only makes that file tree long. Errors surface
+    in `error` below."""
     out_dir.mkdir(parents=True, exist_ok=True)
     agent_arg, variant_env, _label = agent_variant.resolve(agent, model)
     cmd = [

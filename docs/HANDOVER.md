@@ -162,7 +162,7 @@ template: [`docs/submission-judge.md`](submission-judge.md).
 - **Results and reporting (category E, 2026-12-02)**: pass^k next to pass@k; hack fingerprints in the agent's
   handed-in code flagged per trial; Results review `H11` for passing trials with near-identical code or a copy of
   `solution/`; and a Verifier Soak card that grades one correct answer up to 200 times to catch a flaky grader.
-- **Harbor 0.27.0**: checked side by side (2026-12-02) and safe to switch to; see CLAUDE.md "Harbor 0.27.0 check". A reference solution that exits non-zero is now flagged on the Oracle card on either version, because Harbor still scores it.
+- **Harbor 0.27.0**: checked side by side (2026-12-02) and adopted on 2026-12-04; the platform has run 0.28.0 since 2026-12-06 (see CLAUDE.md "Harbor 0.27.0 check" and "Parallel runs and Harbor 0.27.0"). A reference solution that exits non-zero is flagged on the Oracle card, because Harbor still scores it.
 - **Cost by card and by trial**: a Cost card on the submission page and a figure on every card show what the
   submission has spent, split by card, by trial or attempt, and by role (agent, judge, fixer); the evidence summary
   and JSON carry the same tables.
