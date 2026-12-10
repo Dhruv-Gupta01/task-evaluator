@@ -412,7 +412,10 @@ Read these before relying on the platform.
     steps today (none of 52), and uploads need the single-step layout. Before accepting one: sum
     `step_results[].agent_result` in `harbor_runner._parse_trial` and read `<trial>/steps/<name>/agent/trajectory.json`
     for the live cost (see PLATFORM.md section 11).
-12. **Not built**: a cross-architecture Oracle, scanning archives for binaries, an independent-tool
+12. **Harbor's Record & Replay (`--record`) is not used** (decided 2026-12-10). A test on the smoke task showed it
+    records only edits under the working folder (`/app`): of five planted cheat files it caught `/app/conftest.py`
+    only, and it installs SSH into the agent's container to work. PLATFORM.md section 15 has the details.
+13. **Not built**: a cross-architecture Oracle, scanning archives for binaries, an independent-tool
     comparison for ground truth, and an author-supplied set of false solutions.
 
 ## 8. Working on the code

@@ -636,6 +636,17 @@ background work and return at once; the page polls `GET /submissions/{id}`.
 
 ## 15. What is not on this branch, and open items
 
+**Not used: Harbor's Record & Replay** (`harbor run --record`, new in 0.28.0; decided 2026-12-10). It records the
+agent's file changes under the container's working folder (usually `/app`) to `<trial>/workspace/history.jsonl`, over
+SSH that Harbor sets up in the agent's container (it `apt-get install`s `openssh-server` when the image has no `sshd`,
+silently) with a Python watcher running there. Tried on this Mac (Docker Desktop 29.9.3, smoke task Oracle, 21 s,
+reward 1): it works, but of five files a cheat would plant it recorded only `/app/conftest.py`, not a fake program in
+`/usr/local/bin`, a `sitecustomize.py` in site-packages, a planted file in `/logs/verifier` or a file in `/app/.git`
+(it skips `.git`, `node_modules`, `.venv` and keeps text up to 5 MB). It also changes the agent's container (SSH and
+the watcher are visible to the agent, which can kill them; a reconnect leaves a "gap"). The command patterns, the log
+check and the code signatures already cover those paths, so it adds little; revisit if Harbor records more than the
+working folder.
+
 **Left out on purpose** (from the post-fixes branch, by decision):
 
 - The Flags framework (table, panel, rulings, Blockers); its rules came over as Static Checks and Results review
