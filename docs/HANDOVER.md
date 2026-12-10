@@ -406,7 +406,13 @@ Read these before relying on the platform.
     Tier judges, the web-use counts and the tool-call counts. Nothing detects this yet; Terminus-2 is not
     affected because it logs on the host. Options are under review (watch the log and treat a rewrite with
     reward 1 as a hit, or record the model calls on the host).
-11. **Not built**: a cross-architecture Oracle, scanning archives for binaries, an independent-tool
+11. **Multi-step tasks (a `steps/` folder) are not supported for cost.** Harbor 0.28.0 records their tokens and
+    cost per step and leaves the trial-level figure empty; the platform reads only the trial level, so such a
+    trial would record no cost and the budget guard and per-run cap would not see it. No Terminal-Bench task has
+    steps today (none of 52), and uploads need the single-step layout. Before accepting one: sum
+    `step_results[].agent_result` in `harbor_runner._parse_trial` and read `<trial>/steps/<name>/agent/trajectory.json`
+    for the live cost (see PLATFORM.md section 11).
+12. **Not built**: a cross-architecture Oracle, scanning archives for binaries, an independent-tool
     comparison for ground truth, and an author-supplied set of false solutions.
 
 ## 8. Working on the code

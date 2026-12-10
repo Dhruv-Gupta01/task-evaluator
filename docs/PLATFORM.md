@@ -561,7 +561,11 @@ The container limit is set on the same panel and saved in `storage/settings.json
   sums finished and in-flight trial costs every 10 s and stops the job; a run can overshoot by a few cents.
 - **Tier caps**: per attempt and per run, optional (0 = none).
 - **Cost recording**: every agent trial's cost and every priced judge call goes into `llm_spend`, per stage and
-  model, and into the evidence.
+  model, and into the evidence. Not covered: multi-step tasks (a `steps/` folder). Harbor records their cost per step
+  (`result.json` `step_results[].agent_result`, logs under `<trial>/steps/<name>/agent/`) and leaves the trial-level
+  `agent_result` empty; the platform reads only the trial level and `<trial>/agent/trajectory.json`, so such a trial
+  would record no cost and the per-run cap could not see its spend. No Terminal-Bench task has steps (none of 52 at
+  `d675993`), and the upload check requires a root `instruction.md`, `solution/` and `tests/` (checked 2026-12-10, Harbor 0.28.0).
 - **Secrets**: provider keys stay on the host (Terminus-2 and the judges both run there); nothing puts a key inside
   the task container. Trials stored before the switch to Terminus-2 (Codex, Claude Code) may hold a key in their logs.
   Exports redact keys and key-shaped strings; the output scan flags keys an agent left in its output. The raw text in the database is not redacted.
