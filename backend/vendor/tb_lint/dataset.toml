@@ -1,0 +1,7 @@
+# The lint section of upstream Terminal-Bench's tasks/dataset.toml (see PROVENANCE.md), with the
+# rules path changed from "../scripts/lint/rules" to "rules", where they are vendored here.
+# The rest of upstream's file lists the dataset's tasks and authors, which `harbor lint` does not read.
+
+[metadata.harbor.lint]
+rules = [ "rules",]
+extend-select = [ "unpinned-image",]

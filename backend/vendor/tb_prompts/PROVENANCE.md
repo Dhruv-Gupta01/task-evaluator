@@ -2,8 +2,12 @@
 
 Source: https://github.com/harbor-framework/terminal-bench
 Path: `docs/prompts/`
-Commit: `3ed8cf9397ba1fd5ae10968cfdc665427ce15c67` (2026-11-30) for
-`task-implementation.toml`, refreshed on 2026-12-02 from `bdf6034`: upstream #2215 added the 38th criterion,
+Commit: `d67599388f60e132642ea8b428f31a2f7e3268cc` (2026-12-09) for
+`task-implementation.toml`. Refreshed on 2026-12-10 from `3ed8cf9` (2026-11-30): upstream #2930 (`c409b20`)
+changed two lines of the `separate_verifier_configured` guidance to name the `harbor lint` rules
+(`shared-verifier`, `unknown-config-field`, `terminal-bench/separate-verifier`, `unpinned-python-dependency`)
+instead of the deleted bash checks; no criterion was added or removed. The other prompt files below are
+byte-identical at `d675993`. Before that, refreshed on 2026-12-02 from `bdf6034`: upstream #2215 added the 38th criterion,
 `dependency_lockfiles` (every environment and verifier install must consume a committed lock or an equivalent
 frozen manifest; any lock format that enforces it counts; OS packages, digest-pinned images and toolchain bootstrap
 are excluded). It has no `severity`, so a failure is a real fail. The same change replaced a link to an upstream

@@ -4,7 +4,7 @@ has a manual ruling here, a check passes or fails, and a task that fails is revi
 
 Severity (the user's decisions, 2026-11-28): **fail** would be kept for an exact check only, and none of these rules
 fails. 15.14 (a task whose only canary is the public Terminal-Bench GUID) is exact, but every real Terminal-Bench task
-carries only the public GUID (Terminal-Bench's own check-canary asks for it; the "add a private one" demand came from
+carries only the public GUID (Terminal-Bench's own terminal-bench/canary rule asks for it; the "add a private one" demand came from
 the post-fixes branch's plan sheet), so it is **warn**. Every heuristic rule is **warn**, and 15.24's "80% of the
 timeout" finding is info.
 Each rule returns a RuleResult (findings plus a note of what it looked at), so a rule that ran and found nothing is
@@ -367,7 +367,7 @@ def rule_public_canary_only(ctx: Context) -> RuleResult:
     """15.14: the task carries the public canary GUID and no private one of its own (S5a)."""
     found = canaries(ctx.root)
     if not found:
-        return RuleResult([], "no canary GUID found (TB check-canary reports a missing canary)")
+        return RuleResult([], "no canary GUID found (TB Static Checks' terminal-bench/canary rule reports a missing canary)")
     findings = []
     if set(found) == {PUBLIC_CANARY}:
         files = found[PUBLIC_CANARY]

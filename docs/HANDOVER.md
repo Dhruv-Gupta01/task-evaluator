@@ -59,16 +59,18 @@ Files: backend/storage/submissions/{id}/ (zip, extracted task, logs, Harbor outp
 - **Harbor** (`uv tool install harbor==0.28.0`, the tested version) is Terminal-Bench's own test
   harness. The platform shells out to `harbor run` for Oracle, Nop and Agent Trials, and to
   `harbor analyze` and `harbor check` for Failure Analysis and Rubric Check.
-- **Vendored upstream code** (`backend/vendor/`): Terminal-Bench's 29 `check-*.sh` scripts, its
-  AI-detection script and five prompt/rubric files, copied verbatim at a pinned commit
-  (`3ed8cf9`, 2026-11-30; refreshed from `bdf6034` on 2026-12-02). `PROVENANCE.md` in each folder records the commit.
-  `backend/scripts/diff_vendored_checks.py` shows how upstream has moved on; updating is manual.
-  Once the pin is older than `VENDOR_STALE_DAYS` (30) the TB Static Checks and Rubric Check
-  cards show an amber reminder. Each check may run for `TB_CHECK_TIMEOUT_SEC` (180 s); one that
-  runs out of time is "not run", which leaves the stage incomplete, never passed.
-  `check-image-digests` needs `dockerfile-pin` v1.5.0; the backend downloads it (sha256-checked)
-  into `backend/.tools/bin` at startup when it is missing (`AUTO_INSTALL_TOOLS`, default on), so a
-  fresh checkout needs only a restart with internet. Offline, it is logged and the check stays "not run".
+- **Vendored upstream code** (`backend/vendor/`): Terminal-Bench's `harbor lint` rules
+  (`tb_lint/`, 25 rules), its AI-detection script (`tb_checks/`) and five prompt/rubric files
+  (`tb_prompts/`), copied verbatim at a pinned commit (`d675993`, 2026-12-09). `PROVENANCE.md` in
+  each folder records the commit. Upstream replaced its 29 bash `check-*.sh` scripts with the lint
+  rules on 2026-12-02; the platform followed on 2026-12-10 (`tb_lint/PROVENANCE.md` maps old to
+  new). The rules run as Python on this machine through `harbor lint --dataset
+  --dangerously-trust-dataset`, so they are pinned and read, never fetched at run time; they need
+  Harbor 0.28.0 or newer. `backend/scripts/diff_vendored_checks.py` shows how upstream has moved on;
+  updating is manual. Once the pin is older than `VENDOR_STALE_DAYS` (30) the TB Static Checks and
+  Rubric Check cards show an amber reminder. One `harbor lint` run may take `TB_CHECK_TIMEOUT_SEC`
+  (180 s); a run that gives no answer is retried one rule at a time, and a rule that still gives
+  none is "not run", which leaves the stage incomplete, never passed.
 
 ## 3. Features
 
@@ -105,7 +107,7 @@ template: [`docs/submission-judge.md`](submission-judge.md).
 | Stage | What it checks | Needs |
 |---|---|---|
 | Static Checks | Mechanical checks of instruction, `test.sh`, Dockerfile and zip layout, plus hygiene, grader isolation (does the grader run agent code), reproducibility, pinning, hardware flags, agent-user and resource checks. | nothing |
-| TB Static Checks | Terminal-Bench's own official `check-*.sh` scripts. | nothing |
+| TB Static Checks | Terminal-Bench's own official `harbor lint` rules (`backend/vendor/tb_lint/`). | nothing |
 | Leakage Scan | Unedited LLM chat artifacts in the task files. | nothing |
 | Answer Exposure | Can the agent find the answer in its own files (answer-like names, `.git`, copies of solution or test files, values the tests compare against)? | nothing |
 | Image Contents | Lists the files and package versions the agent's container really has. Sufficiency uses it. | Docker |

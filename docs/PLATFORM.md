@@ -12,7 +12,7 @@ Contents:
 3. [How a review runs](#3-how-a-review-runs)
 4. [Stages, in page order](#4-stages-in-page-order)
 5. [Static Checks: the full list](#5-static-checks-the-full-list)
-6. [TB Static Checks: the 29 upstream scripts](#6-tb-static-checks-the-29-upstream-scripts)
+6. [TB Static Checks: the upstream lint rules](#6-tb-static-checks-the-upstream-lint-rules)
 7. [Tier 0 probes: the full list](#7-tier-0-probes-the-full-list)
 8. [What every trial records](#8-what-every-trial-records)
 9. [Results review rules](#9-results-review-rules)
@@ -121,7 +121,7 @@ three probes, Tier 0's solution-based probes (G13, G16, G22, G23, G24, G28 to G3
 | **Validate & Build** | Checks the task contract, unpacks the zip, reads `task.toml` (the task's name comes from `[task] name`), builds `environment/Dockerfile`, then lists what the image contains (Image Contents). | gate |
 | **Static Checks** | About 120 mechanical checks of the task's files, no Docker, no model (full list in [section 5](#5-static-checks-the-full-list)). A failure blocks nothing. | advisory; fail / warn / info per check |
 | **Hash proof** ("Verify hashing", inside Static Checks) | Damages one stored digest at a time on a copy and runs every declared solution: the score must fall for all of them. A digest that leaves any solution at 1 is not used on that solution's path. Needs a passing Oracle. | advisory |
-| **TB Static Checks** | Terminal-Bench's own 29 `check-*.sh` scripts, vendored verbatim at upstream `3ed8cf9` ([section 6](#6-tb-static-checks-the-29-upstream-scripts)). A check that cannot run (missing tool, or over `TB_CHECK_TIMEOUT_SEC`) makes the stage incomplete, never passed. An amber reminder appears once the pin is older than `VENDOR_STALE_DAYS`. | advisory |
+| **TB Static Checks** | What upstream Terminal-Bench's blocking lint runs: its own `harbor lint` rules (25), vendored verbatim at upstream `d675993` ([section 6](#6-tb-static-checks-the-upstream-lint-rules)). A rule that cannot run (it raised, or over `TB_CHECK_TIMEOUT_SEC`) makes the stage incomplete, never passed. An amber reminder appears once the pin is older than `VENDOR_STALE_DAYS`. | advisory |
 | **Grader Isolation** | Does the grader run agent-written code without a Reward Kit `Worker` or equivalent isolation? States `ok`, `missing` or `unclear`, with file:line evidence and the fix. Nobody can overrule it. | advisory, or a gate with `GRADER_ISOLATION_ENFORCE=true` |
 | **Leakage Scan** | Unedited LLM chat artifacts left in the task files. | advisory |
 | **Answer Exposure** | Can the agent find the answer in its own files: answer-like names, a `.git` folder, copies of `solution/` or `tests/` files, values the tests compare against, symlinks to answers, odd timestamps, version banners. Noisy by design. | advisory |
@@ -336,7 +336,7 @@ run"), never hidden. None of these blocks a later stage.
 | `reward_kit_reward_toml`, `reward_kit_toml_schema`, `reward_kit_aggregation` | warn/info | a `reward.toml` Reward Kit 0.2.4 would accept |
 | `reward_kit_worker_private_paths`, `reward_kit_setup_error_exit`, `reward_kit_submission_errors` | warn | Worker private paths, `WorkerSetupError` handling, parser errors not scored as 0 |
 | `reward_kit_check_names`, `reward_kit_duplicate_check_names` | warn | unreadable or duplicate check names |
-| `harbor_lint` | warn/info | `harbor lint` findings (default rules warn; stricter ones info) |
+| `harbor_lint` | warn/info | `harbor lint` findings: stricter, non-default rules as info; the default rules' findings are on the TB Static Checks card (one info line here; listed as warnings only on Harbor older than 0.28) |
 
 **`.harborignore`**
 
@@ -346,22 +346,46 @@ run"), never hidden. None of these blocks a later stage.
 
 ---
 
-## 6. TB Static Checks: the 29 upstream scripts
+## 6. TB Static Checks: the upstream lint rules
 
-Vendored verbatim from `harbor-framework/terminal-bench` `scripts/checks/` at `3ed8cf9` (2026-11-30; six scripts were
-fixed upstream since `bdf6034`: pip-pinning, separate-verifier, verifier-tooling-baked, task-fields, task-absolute-path,
-task-changelog; `PROVENANCE.md` lists what each now catches):
-`check-allow-internet`, `check-canary`, `check-compose-volumes`, `check-cpu-threads`, `check-dockerfile-platform`,
-`check-dockerfile-references`, `check-dockerfile-sanity`, `check-gpu-types`, `check-image-digests`,
-`check-instruction-headings`, `check-instruction-suffix`, `check-lockfiles`, `check-no-allow-internet-true`,
-`check-no-cheat-dir`, `check-nproc`, `check-pip-pinning`, `check-pytest-version`, `check-resource-sizes`,
-`check-separate-verifier`, `check-task-absolute-path`, `check-task-changelog`, `check-task-fields`,
-`check-task-package-name`, `check-task-slug`, `check-task-timeout`, `check-test-file-references`,
-`check-test-sh-sanity`, `check-trial-network-fetch`, `check-verifier-tooling-baked`.
+Upstream replaced its 29 bash `scripts/checks/check-*.sh` scripts with `harbor lint` rules on 2026-12-02 (`c409b20`,
+#2930); later fixes give every finding a line (`39f943e`) and stop reporting a bare file name next to an absolute
+directory (`33e0049`). The rules are vendored verbatim from `scripts/lint/rules/` at `d675993` (2026-12-09) into
+`backend/vendor/tb_lint/rules/`, with the lint section of upstream's `tasks/dataset.toml` in `backend/vendor/tb_lint/dataset.toml`:
 
-`check-image-digests` needs `dockerfile-pin` (the backend installs it at startup when missing, `AUTO_INSTALL_TOOLS`; by hand: `uv run python scripts/install_dockerfile_pin.py`
-from `backend/`). The card shows "N of 29 checks ran"; the stage passes only when all ran and none failed.
-`check_ai_detection.py` from the same commit is the AI Detection stage.
+- Default (blocking upstream), 24: `terminal-bench/allow-internet`, `apt-pinning`, `canary`, `compose-volumes`,
+  `dockerfile-platform`, `gpu-types`, `image-digests`, `instruction-headings`, `instruction-suffix`, `lockfiles`,
+  `no-cheat-dir`, `nproc`, `pytest-version`, `resource-sizes`, `separate-verifier`, `task-absolute-path`,
+  `task-changelog`, `task-fields`, `task-package-name`, `task-slug`, `task-timeout`, `test-file-references`,
+  `trial-network-fetch` (all `terminal-bench/`), and Harbor's own `unpinned-image`, which upstream's dataset.toml turns on.
+- Opt-in, advisory (a separate non-blocking job upstream), 1: `terminal-bench/cpu-threads`. Its findings show as WARN
+  lines on a passing rule.
+
+`tb_static_checks.run_tb_static_checks` copies the task into a folder named after its `[task] name` (`task-slug` and
+`task-package-name` read the folder name, and `harbor lint` resolves symlinks) and runs `harbor lint <copy>/ --dataset
+backend/vendor/tb_lint/dataset.toml --dangerously-trust-dataset --output-format json` once for the default rules and once
+with `--select terminal-bench/cpu-threads`. Like upstream's lint job, the first run also includes Harbor's 16 default built-in
+rules (`shared-verifier`, `unpinned-python-dependency`, `verifier-runtime-install`, ...; the list is asked of the installed
+Harbor), so a green card means upstream's lint would accept the task; Static Checks' `harbor_lint` then only counts those
+findings in one info line and keeps its stricter extras. A run
+that exits 2 (a rule raised, a compose file Harbor cannot load) or times out is retried one rule at a time, so one broken
+rule is "not run" and the rest still report. Rules the task's own `[metadata.harbor.lint] ignore` list switches off pass
+with a note, as upstream CI honours that list. Needs Harbor 0.28.0 or newer; on an older Harbor every rule is "not run".
+The card shows "N of 41 rules ran" (24 TB defaults, 16 Harbor built-ins, `cpu-threads`); the stage passes only when all ran
+and none failed. `task-changelog` compares with a
+pull request's base commit, so it never reports on the platform's copy (the bash script did not either).
+
+What became of the old scripts: 22 have a rule of the same name; `check-allow-internet` and
+`check-no-allow-internet-true` are one rule; `check-dockerfile-sanity`'s pinned-apt failure is `apt-pinning` (its two
+warnings were dropped upstream, and the platform never showed them); `check-pip-pinning`, `check-verifier-tooling-baked`,
+`check-dockerfile-references` and `check-test-sh-sanity` moved to Harbor's built-in `unpinned-python-dependency`,
+`verifier-runtime-install`, `agent-image-test-leak` and `shared-verifier`, Harbor default rules that are on this card too.
+`image-digests` no longer needs the `dockerfile-pin` program, so the startup installer (`services/tools.py`,
+`AUTO_INSTALL_TOOLS`) and `scripts/install_dockerfile_pin.py` were removed. Checked on the 6 stored tasks with a
+`task.toml`: the same tasks fail as before; an unpinned `FROM` is now reported by `unpinned-image` instead of
+`image-digests`, and the two shared-verifier tasks fail `shared-verifier` instead of `separate-verifier`/`test-sh-sanity`.
+
+`check_ai_detection.py` (still in upstream's `scripts/checks/`, byte-identical) is the AI Detection stage, in `backend/vendor/tb_checks/scripts/`.
 
 ---
 
@@ -564,7 +588,7 @@ backend after a change.
 | Web and network | `HARBOR_NETWORK_MODE` (keep `public`), `DOCKER_ADD_HOSTS` |
 | Harbor and Docker | `HARBOR_BIN`, `HARBOR_ANALYZE_BIN`, `DOCKER_PLATFORM` |
 | Parallel runs | `MAX_CONTAINERS` (1; the limit saved on the page wins), `MIN_FREE_MEMORY_MB` (5120), `CONTAINER_START_GAP_SEC` (60), `HUNG_TRIAL_GRACE_SEC` (600), `HUNG_TRIAL_BUILD_ALLOWANCE_SEC` (1800), `CHEAT_TRIAL_ATTEMPT_TIMEOUT_SEC` (1800) |
-| Analysis and checks | `ANALYZE_MODEL`, `ANALYZE_TIMEOUT_SEC`, `ANALYZE_TRIAL_TIMEOUT_SEC`, `CHECK_MODEL`, `CHECK_TIMEOUT_SEC`, `CHECK_AGENT_TIMEOUT_SEC`, `CHEAT_TRIAL_TIMEOUT_SEC`, `TB_CHECK_TIMEOUT_SEC`, `AUTO_INSTALL_TOOLS`, `VENDOR_STALE_DAYS`, `GPTZERO_API_KEY` |
+| Analysis and checks | `ANALYZE_MODEL`, `ANALYZE_TIMEOUT_SEC`, `ANALYZE_TRIAL_TIMEOUT_SEC`, `CHECK_MODEL`, `CHECK_TIMEOUT_SEC`, `CHECK_AGENT_TIMEOUT_SEC`, `CHEAT_TRIAL_TIMEOUT_SEC`, `TB_CHECK_TIMEOUT_SEC`, `VENDOR_STALE_DAYS`, `GPTZERO_API_KEY` |
 | Cost | `LLM_BUDGET_USD`, `AGENT_RUN_BUDGET_USD`, `MIN_TRIAL_COST_USD`, `MIN_TRIALS_FOR_RATE` |
 | Second opinion | `SECOND_OPINION_MODEL` (claude-sonnet-5-5), `SECOND_OPINION_REASONING_EFFORT` (medium) |
 | Gates | `GRADER_ISOLATION_ENFORCE` |

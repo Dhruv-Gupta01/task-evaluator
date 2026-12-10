@@ -2,7 +2,7 @@
 categories G, H and I)? Text checks over the task files, no LLM, all advisory.
 
 Thread-pool sizing (OMP/MKL/OpenBLAS against [environment].cpus) is not
-repeated here: the vendored upstream check-cpu-threads covers it."""
+repeated here: the vendored upstream terminal-bench/cpu-threads lint rule covers it."""
 
 import ast
 import re

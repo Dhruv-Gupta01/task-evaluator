@@ -74,8 +74,8 @@ def check_named_volumes(task_root: Path, report) -> None:
             "compose_named_volumes",
             "warn",
             f"Named volume(s) in a compose file ({listing}). Some sandbox providers do not support "
-            "them. Upstream Terminal-Bench now rejects all compose volumes (check-compose-volumes.sh, "
-            "newer than the vendored copy), so share state over the network or bake files into the image.",
+            "them. Terminal-Bench rejects all compose volumes (its terminal-bench/compose-volumes lint rule, "
+            "in TB Static Checks), so share state over the network or bake files into the image.",
         )
     else:
         report.add("compose_named_volumes", "info", "No named volumes in environment compose files.")
@@ -180,7 +180,7 @@ def check_dockerfile_extras(task_root: Path, report) -> None:
             "dockerfile_install_pinning",
             "warn",
             "Unpinned installs (" + "; ".join(parts) + "). The build can change over time. pip is covered "
-            "by Terminal-Bench's check-pip-pinning.",
+            "by Harbor's unpinned-python-dependency lint rule (Static Checks, harbor_lint).",
         )
     elif apt:
         # apt versions are rarely pinned (and a digest-pinned base image already

@@ -132,3 +132,18 @@ def test_a_lint_process_that_cannot_start_is_reported(lint, monkeypatch):
     monkeypatch.setattr(rk.subprocess, "run", boom)
     report = run(lint)
     assert report.items[0][1] == "info" and "could not run" in report.items[0][2]
+
+
+def test_on_harbor_028_default_findings_point_to_the_tb_card(lint, monkeypatch):
+    """From 0.28.0 TB Static Checks runs Harbor's default rules (and fails on them, as upstream's lint
+    does), so Static Checks only counts them, and still lists the stricter extras."""
+    monkeypatch.setattr(rk.versions, "harbor_version", lambda: "0.28.0")
+    shared = finding("shared-verifier", "shared", line=3)
+    lint.answers["base"] = [shared, finding("shared-verifier", "again")]
+    lint.answers["strict"] = [shared, finding("unpinned-image", "pin it", path="environment/Dockerfile")]
+    report = run(lint)
+    assert report.lines("warn") == []
+    info = report.lines("info")
+    assert info[0] == ("2 finding(s) from Harbor's default lint rules (shared-verifier) are on the TB Static "
+                       "Checks card, which fails on them as upstream Terminal-Bench's lint does.")
+    assert len(info) == 2 and info[1].startswith("[unpinned-image] environment/Dockerfile: pin it")

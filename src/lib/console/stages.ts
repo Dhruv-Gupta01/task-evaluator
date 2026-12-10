@@ -225,7 +225,7 @@ export function buildStages(sub: Submission, pipeline?: PipelineView): Stage[] {
     PHASE.files,
     "tb_static_checks",
     "TB static checks",
-    "Terminal-Bench's own check scripts. Advisory.",
+    "Terminal-Bench's own lint rules. Advisory.",
     sub.tb_static_checks,
   );
   const isolation = sub.grader_isolation;

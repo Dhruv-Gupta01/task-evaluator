@@ -495,14 +495,23 @@ def _author_ignored(task_root: Path) -> set[str]:
     return {str(x) for x in ignored} if isinstance(ignored, list) else set()
 
 
+# From this Harbor on, TB Static Checks runs Harbor's default lint rules with Terminal-Bench's
+# (as upstream's lint job does), so Static Checks shows only the stricter, non-default findings.
+_TB_CARD_HAS_DEFAULT_RULES = "0.28.0"
+
+
 def check_harbor_lint(task_root: Path, report) -> None:
     """Harbor's own task linter (Harbor 0.25 and newer), one finding per line.
 
-    Two runs: Harbor's default rules with the task's own `[metadata.harbor.lint]` settings
-    (warn: these are what Harbor itself calls a problem), then `--extend-select ALL`, whose extra
-    findings are Harbor's stricter rules and anything the author chose to ignore (info, labelled
-    as such). Any selection given on the command line overrides the author's `ignore`, so the
-    author's settings only hold in the first run. `root-agent` is left to the agent-user check."""
+    Two runs: Harbor's default rules with the task's own `[metadata.harbor.lint]` settings, then
+    `--extend-select ALL`, whose extra findings are Harbor's stricter rules and anything the author
+    chose to ignore (info, labelled as such). Any selection given on the command line overrides the
+    author's `ignore`, so the author's settings only hold in the first run. `root-agent` is left to
+    the agent-user check.
+
+    On Harbor 0.28.0 and newer the default-rule findings are on the TB Static Checks card, where they
+    fail it as they fail upstream's lint, so here they are only counted in one info line. On an older
+    Harbor (which cannot run Terminal-Bench's rules) they are listed here as warnings, as before."""
     if not versions._harbor_has_command("lint"):
         report.add(
             "harbor_lint",
@@ -516,10 +525,18 @@ def check_harbor_lint(task_root: Path, report) -> None:
         report.add("harbor_lint", "info", f"`harbor lint` could not run: {why or 'no output'}")
         return
     strict, _ = _run_lint(task_root, ["--extend-select", "ALL"])
-    for f in base[:_LINT_MAX_FINDINGS]:
+    on_tb_card = versions.at_least(versions.harbor_version(), _TB_CARD_HAS_DEFAULT_RULES) is True
+    if on_tb_card and base:
+        rules = ", ".join(sorted({str(f.get("rule")) for f in base}))
+        report.add(
+            "harbor_lint", "info",
+            f"{len(base)} finding(s) from Harbor's default lint rules ({rules}) are on the TB Static Checks card, "
+            "which fails on them as upstream Terminal-Bench's lint does.",
+        )
+    for f in ([] if on_tb_card else base[:_LINT_MAX_FINDINGS]):
         where = _lint_where(f, task_root)
         report.add("harbor_lint", "warn", f"[{f.get('rule')}] {where + ': ' if where else ''}{f.get('message')}")
-    if len(base) > _LINT_MAX_FINDINGS:
+    if not on_tb_card and len(base) > _LINT_MAX_FINDINGS:
         report.add("harbor_lint", "warn", f"... and {len(base) - _LINT_MAX_FINDINGS} more `harbor lint` finding(s)")
     seen = {(f.get("rule"), f.get("path"), f.get("message")) for f in base}
     ignored = _author_ignored(task_root)

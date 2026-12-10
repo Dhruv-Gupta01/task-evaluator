@@ -9,7 +9,7 @@ from pathlib import Path
 from app.config import get_settings
 
 VENDOR_DIR = Path(__file__).resolve().parents[2] / "vendor"
-CHECKS_DIR = VENDOR_DIR / "tb_checks" / "scripts"
+LINT_DIR = VENDOR_DIR / "tb_lint"
 RUBRIC_FILE = VENDOR_DIR / "tb_prompts" / "task-implementation.toml"
 DIFF_SCRIPT = "backend/scripts/diff_vendored_checks.py"
 
@@ -40,11 +40,35 @@ def _provenance(folder: Path, today: date | None = None) -> dict:
     return info
 
 
-def checks_info(today: date | None = None) -> dict:
-    """Commit, date, age and the number of check-*.sh scripts that run
-    (check-cpu-threads.py and check-lockfiles.py are helpers, not counted)."""
-    info = _provenance(CHECKS_DIR.parent, today)
-    info["scripts"] = len(list(CHECKS_DIR.glob("check-*.sh")))
+_RULE_RE = re.compile(r"@rule\((.*?)\)\s*\ndef ", re.S)
+_NAME_RE = re.compile(r'name\s*=\s*"([^"]+)"')
+
+
+def lint_rules() -> tuple[list[str], list[str]]:
+    """(rules that run by default, opt-in rules), read from the vendored rule files and the
+    vendored dataset.toml's extend-select. An opt-in rule (`enabled=False`, i.e.
+    terminal-bench/cpu-threads) is advisory upstream: its CI runs it in a non-blocking job."""
+    default: list[str] = []
+    opt_in: list[str] = []
+    for path in sorted((LINT_DIR / "rules").glob("*.py")):
+        for block in _RULE_RE.findall(path.read_text(encoding="utf-8")):
+            m = _NAME_RE.search(block)
+            if m:
+                (opt_in if re.search(r"enabled\s*=\s*False", block) else default).append(m.group(1))
+    try:
+        lint = tomllib.loads((LINT_DIR / "dataset.toml").read_text())["metadata"]["harbor"]["lint"]
+        default += [name for name in lint.get("extend-select", []) if name not in default]
+    except (OSError, KeyError, TypeError, tomllib.TOMLDecodeError):
+        pass
+    return sorted(default), sorted(opt_in)
+
+
+def lint_info(today: date | None = None) -> dict:
+    """Commit, date, age and the number of Terminal-Bench lint rules that run (the default ones
+    plus the opt-in advisory ones)."""
+    info = _provenance(LINT_DIR, today)
+    default, opt_in = lint_rules()
+    info["rules"] = len(default) + len(opt_in)
     return info
 
 

@@ -1,7 +1,7 @@
 """Lock and licence hygiene beyond pip (5.0 category F). Plain text checks over
 the task files, no LLM, all advisory (warn or info, never fail).
 
-check-pip-pinning (vendored from Terminal-Bench) covers pip, and
+Harbor's unpinned-python-dependency lint rule (Static Checks, harbor_lint) covers pip, and
 hygiene_checks covers npm/apt/`curl | sh`. This adds the other ecosystems the
 5.0 milestone found unlocked (opam, elan/lake, sbt, Perl, conda), tool
 bootstraps and Hugging Face downloads without a revision, bundled data or

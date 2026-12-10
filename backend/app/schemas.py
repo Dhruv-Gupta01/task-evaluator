@@ -304,10 +304,13 @@ class StaticChecksResult(BaseModel):
 
 
 class TbStaticChecksResult(BaseModel):
-    """Terminal-Bench's own official static checks (vendor/tb_checks/,
-    maintained upstream, not by us) -- a different, mostly non-overlapping
-    rule set from StaticChecksResult. Advisory. `logs` is JSON: {pass_count,
-    fail_count, results: [{name, passed, output}], text}."""
+    """Terminal-Bench's own official static checks, its `harbor lint` rules
+    (vendor/tb_lint/, maintained upstream, not by us) -- a different, mostly
+    non-overlapping rule set from StaticChecksResult. Advisory. `logs` is JSON:
+    {pass_count, fail_count, skip_count, ran_count, rule_count, vendor,
+    results: [{name, passed, output, skipped}], text}; one result per rule.
+    Runs from before the move to lint rules have script_count instead of
+    rule_count and one result per check-*.sh script."""
     status: StageStatus
     logs: str | None = None
 

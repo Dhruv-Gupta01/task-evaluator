@@ -384,8 +384,8 @@ def _zip_folder_name(entries: list[dict]) -> str | None:
 
 
 def check_task_folder_name(task_root: Path, report: StaticCheckReport) -> None:
-    """The official check-task-package-name / check-task-slug read the real folder name, which the
-    TB Static Checks stage cannot (it names its symlink after [task] name, so they always agree).
+    """The official terminal-bench/task-package-name and task-slug lint rules read the real folder
+    name, which the TB Static Checks stage cannot (it lints a copy named after [task] name, so they always agree).
     Here the folder comes from the zip itself."""
     try:
         import tomllib
@@ -414,7 +414,7 @@ def check_task_folder_name(task_root: Path, report: StaticCheckReport) -> None:
         problems.append(f'"{slug}" has {slug.count("-") + 1} words, at most 3 allowed')
     if problems:
         where = f'zip folder "{folder}"' if folder else "a flat zip (no folder, so the name inside task.toml was used)"
-        report.add("task_folder_name", "warn", "; ".join(problems) + f". Checked against {where}. Official checks: check-task-package-name, check-task-slug.")
+        report.add("task_folder_name", "warn", "; ".join(problems) + f". Checked against {where}. Official rules: terminal-bench/task-package-name, terminal-bench/task-slug.")
     else:
         report.add("task_folder_name", "info", f'[task] name "{name}" and the folder name agree' + ("." if folder else " (flat zip: folder not checked)."))
 

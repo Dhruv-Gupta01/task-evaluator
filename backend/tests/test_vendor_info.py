@@ -16,21 +16,27 @@ def test_rubric_count_is_read_from_the_vendored_file():
     assert vendor_info.rubric_info()["criteria"] == expected
 
 
-def test_check_count_is_read_from_the_vendored_folder():
-    assert vendor_info.checks_info()["scripts"] == len(list(vendor_info.CHECKS_DIR.glob("check-*.sh")))
+def test_rule_count_is_read_from_the_vendored_rules():
+    names = set()
+    for path in (vendor_info.LINT_DIR / "rules").glob("*.py"):
+        names |= set(re.findall(r'name="(terminal-bench/[a-z0-9-]+)"', path.read_text(encoding="utf-8")))
+    assert names
+    default, opt_in = vendor_info.lint_rules()
+    assert set(default + opt_in) == names | {"unpinned-image"}
+    assert vendor_info.lint_info()["rules"] == len(names) + 1
 
 
 def test_drift_reminder(monkeypatch):
-    info = vendor_info.checks_info()
+    info = vendor_info.lint_info()
     pinned = date.fromisoformat(info["date"])
     limit = 30
     monkeypatch.setattr(get_settings(), "vendor_stale_days", limit)
-    fresh = vendor_info.checks_info(today=pinned + timedelta(days=limit))
+    fresh = vendor_info.lint_info(today=pinned + timedelta(days=limit))
     old = vendor_info.rubric_info(today=pinned + timedelta(days=limit + 1))
     assert not fresh["stale"] and fresh["reminder"] is None
     assert old["stale"] and "diff_vendored_checks.py" in old["reminder"]
     monkeypatch.setattr(get_settings(), "vendor_stale_days", 0)
-    assert not vendor_info.checks_info(today=pinned + timedelta(days=999))["stale"]
+    assert not vendor_info.lint_info(today=pinned + timedelta(days=999))["stale"]
 
 
 def test_no_hard_coded_criteria_counts_left():

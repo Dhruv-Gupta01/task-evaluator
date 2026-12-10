@@ -1223,10 +1223,13 @@ export interface TbStaticCheckReport {
   pass_count: number;
   fail_count: number;
   skip_count?: number;
-  // Which upstream commit the vendored rule set comes from (5.0 F).
-  vendor?: VendorInfo & { scripts: number };
-  // How many of the vendored checks ran; a check that could not run makes it incomplete.
+  // Which upstream commit the vendored rule set comes from (5.0 F). `rules` since the move to
+  // Terminal-Bench's `harbor lint` rules; `scripts` on runs from the old bash checks.
+  vendor?: VendorInfo & { rules?: number; scripts?: number };
+  // How many of the vendored rules ran; a rule that could not run makes it incomplete.
   ran_count?: number;
+  rule_count?: number;
+  // Runs from before the move to lint rules.
   script_count?: number;
   incomplete?: boolean;
   results: TbCheckFinding[];

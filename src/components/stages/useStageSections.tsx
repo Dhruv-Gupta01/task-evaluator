@@ -521,7 +521,7 @@ export function useStageSections(id: string, data: Submission | undefined, inval
     tb_static_checks: {
       title: "TB Static Checks",
       description:
-        "Advisory — Terminal-Bench's own official static checks (vendor/tb_checks/), a different rule set from the platform's own Static Checks above. Not a pass/fail gate.",
+        "Advisory — Terminal-Bench's own official checks: its `harbor lint` rules (vendor/tb_lint/), a different rule set from the platform's own Static Checks above. Not a pass/fail gate.",
       status: data.tb_static_checks.status,
       controls: (
         <>
@@ -561,18 +561,26 @@ export function useStageSections(id: string, data: Submission | undefined, inval
                           : "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400"
                     }`}
                   >
-                    {report.script_count != null &&
-                      `${report.ran_count ?? report.pass_count + report.fail_count} of ${report.script_count} checks ran: `}
+                    {(report.rule_count ?? report.script_count) != null &&
+                      `${report.ran_count ?? report.pass_count + report.fail_count} of ${
+                        report.rule_count ?? report.script_count
+                      } ${report.rule_count != null ? "rules" : "checks"} ran: `}
                     {report.pass_count} pass, {report.fail_count} fail
                     {report.skip_count
-                      ? `, ${report.skip_count} not run (a tool is missing or it timed out), so this is not a complete pass`
+                      ? `, ${report.skip_count} not run (${
+                          report.rule_count != null
+                            ? "a rule could not run or timed out"
+                            : "a tool is missing or it timed out"
+                        }), so this is not a complete pass`
                       : ""}
                     {report.vendor?.commit && (
                       <span className="block text-muted-foreground">
                         Rule set: upstream{" "}
                         <span className="font-mono">{report.vendor.commit.slice(0, 7)}</span>
                         {report.vendor.date ? ` (${report.vendor.date})` : ""},{" "}
-                        {report.vendor.scripts} checks
+                        {report.vendor.rules != null
+                          ? `${report.vendor.rules} rules`
+                          : `${report.vendor.scripts} checks`}
                       </span>
                     )}
                   </div>

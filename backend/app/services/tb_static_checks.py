@@ -1,29 +1,37 @@
-"""Terminal-Bench's own official static checks (vendor/tb_checks/, see
-PROVENANCE.md there) -- framework-compliance rules (canary present, verifier
-runs separately, task fields/README sections valid, no absolute paths, etc.)
-defined and maintained upstream by the Terminal-Bench project itself. This is
-a different, mostly non-overlapping rule set from static_checks.py's own
-platform-specific hygiene checks (instruction formatting, Dockerfile
-pinning) -- both run, neither replaces the other."""
-import os
+"""Terminal-Bench's own official static checks: the `harbor lint` rules upstream keeps in
+scripts/lint/rules/ (vendored in vendor/tb_lint/, see PROVENANCE.md there) --
+framework-compliance rules (canary present, verifier runs separately, task fields/README
+sections valid, no absolute paths, lock files, ...) defined and maintained by the
+Terminal-Bench project itself. Upstream replaced its 29 bash `check-*.sh` scripts with these
+rules on 2026-12-02 (c409b20); they run through `harbor lint --dataset`.
+
+The stage runs what upstream's blocking lint job runs: the `terminal-bench/*` rules, Harbor's own
+default built-in rules (shared-verifier, unpinned-python-dependency, ...) and `unpinned-image`, which
+upstream's dataset.toml turns on. So a green card means upstream's lint would accept the task.
+Static Checks' `harbor_lint` then shows only Harbor's stricter, non-default findings, so nothing is
+reported twice. A different, mostly non-overlapping rule set from static_checks.py's own
+platform-specific hygiene checks -- both run, neither replaces the other."""
+import json
 import re
 import shutil
 import subprocess
-import sys
 import tempfile
 import tomllib
-from functools import lru_cache
 from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import Path
 
-from app.config import get_settings
-from app.services.vendor_info import checks_info
+from app.config import get_settings, host_env_for_subprocess
+from app.services import versions
+from app.services.vendor_info import LINT_DIR, lint_info, lint_rules
 
 _TASK_NAME_RE = re.compile(r"^([^/]+)/(.+)$")
 
-_CHECKS_DIR = Path(__file__).resolve().parent.parent.parent / "vendor" / "tb_checks" / "scripts"
-# Tools the backend installs for itself (scripts/install_dockerfile_pin.py); on PATH for every check.
-TOOLS_BIN = Path(__file__).resolve().parent.parent.parent / ".tools" / "bin"
+DATASET = LINT_DIR / "dataset.toml"
+RULES_DIR = LINT_DIR / "rules"
+# `harbor lint --dataset` and dataset rules came with Harbor 0.28.0.
+HARBOR_MIN_FOR_LINT_RULES = "0.28.0"
+
 
 
 @dataclass
@@ -60,7 +68,7 @@ class TbStaticCheckReport:
         for r in self.results:
             label = "NOT RUN" if r.skipped else "PASS" if r.passed else "FAIL"
             lines.append(f"[{label}] {r.name}")
-            # Advisory checks (check-cpu-threads) print WARN lines and still exit 0.
+            # Advisory rules (terminal-bench/cpu-threads) pass and show their findings as WARN lines.
             if r.output and (not r.passed or _WARN_LINE_RE.search(r.output)):
                 lines.append(r.output.strip())
         return "\n".join(lines)
@@ -76,10 +84,9 @@ def stage_outcome(report: TbStaticCheckReport) -> tuple[str, int | None]:
     return "passed", 1
 
 
+
+
 _WARN_LINE_RE = re.compile(r"^WARN ", re.M)
-# Tools a vendored check needs that are not part of a normal install (upstream CI
-# installs them in its workflow).
-_MISSING_TOOL_RE = re.compile(r"(dockerfile-pin): (?:command )?not found")
 
 
 def _as_list(value) -> list:
@@ -92,8 +99,8 @@ def _number(value, divisor: float = 1) -> str:
 
 
 def expected_readme_metadata(task_root: Path) -> str | None:
-    """The `## Task Metadata` block check-task-fields.sh compares the README
-    with, built from task.toml the same way the script builds it. The script
+    """The `## Task Metadata` block the task-fields rule compares the README
+    with, built from task.toml the same way the rule builds it. The rule
     stops at the first mismatch, so an author fixing it one line at a time
     needs several runs; this shows every expected line at once. None when
     task.toml lacks a field the block needs (the script reports that itself)."""
@@ -152,155 +159,185 @@ def _explain_task_fields(task_root: Path, output: str) -> str:
 
 
 def _expected_slug(task_root: Path) -> str:
-    """check-task-package-name.sh derives the task's expected slug from its
-    own directory's basename -- meaningful for Terminal-Bench's own layout
-    (tasks/<slug>/), but this platform always extracts into a generic
-    submissions/{id}/extracted/ folder, never named after the task's real
-    slug. So the slug is read back out of task.toml's own declared [task]
-    name ("terminal-bench/<slug>") instead, and used as the symlink's name
-    below -- otherwise this check would fail for every single submission
-    on this platform, regardless of whether the task is actually named
-    correctly. Falls back to task_root's own basename if task.toml can't be
-    read, so the check still runs (and reports accurately) either way."""
+    """The folder name to lint the task under. terminal-bench/task-package-name and
+    terminal-bench/task-slug read the task folder's own name -- meaningful for
+    Terminal-Bench's own layout (tasks/<slug>/), but this platform always extracts into a
+    generic submissions/{id}/extracted/ folder. So the slug is read back out of task.toml's
+    declared [task] name ("terminal-bench/<slug>") and the task is copied into a folder of
+    that name. That makes those two rules unable to fail, so
+    static_checks.check_task_folder_name repeats them against the real folder in the zip.
+    Falls back to task_root's own basename if task.toml can't be read."""
     try:
         data = tomllib.loads((task_root / "task.toml").read_text())
         name = (data.get("task") or {}).get("name", "")
         m = _TASK_NAME_RE.match(name)
-        if m:
+        if m and "/" not in m.group(2) and m.group(2) not in (".", ".."):
             return m.group(2)
     except (OSError, tomllib.TOMLDecodeError):
         pass
     return task_root.name
 
 
+def rules() -> tuple[list[str], list[str]]:
+    """(rules that run by default, opt-in advisory rules); see vendor_info.lint_rules."""
+    return lint_rules()
+
+
+_BUILTIN_CODE = (
+    "import json\n"
+    "from harbor.lint.builtin import BUILTIN_RULES\n"
+    "print(json.dumps(sorted(str(r.name) for r in BUILTIN_RULES if r.enabled)))\n"
+)
+
+
 @lru_cache
-def _bash() -> str:
-    """The bash to run the scripts with. On Windows a bare "bash" resolves to
-    System32's WSL launcher before PATH is searched, and WSL cannot open
-    Windows paths, so Git for Windows' own bash is used instead."""
-    if os.name != "nt":
-        return "bash"
-    git = shutil.which("git")
-    if git:
-        root = Path(git).resolve().parent.parent
-        for candidate in (root / "bin" / "bash.exe", root.parent / "bin" / "bash.exe", root / "usr" / "bin" / "bash.exe"):
-            if candidate.is_file():
-                return str(candidate)
-    return shutil.which("bash") or "bash"
-
-
-def _link_task(target: Path, link: Path) -> None:
-    """A symlink where the OS allows one. Windows needs admin rights or
-    developer mode for that, so there a directory junction (no privilege
-    needed) is used, and a plain copy as the last resort."""
+def harbor_default_rules() -> tuple[str, ...] | None:
+    """Harbor's own built-in lint rules that run by default, asked of the installed Harbor
+    (its interpreter sits next to the `harbor` program in its uv tool folder). None when that
+    cannot be done; findings of those rules are then still shown, only rules without a finding
+    are not listed as passed."""
+    exe = shutil.which(get_settings().harbor_bin)
+    if not exe:
+        return None
+    folder = Path(exe).resolve().parent
+    python = next((folder / n for n in ("python", "python3", "python.exe") if (folder / n).is_file()), None)
+    if python is None:
+        return None
     try:
-        link.symlink_to(target, target_is_directory=True)
-        return
-    except OSError:
+        proc = subprocess.run([str(python), "-I", "-c", _BUILTIN_CODE], capture_output=True, text=True,
+                              timeout=60, env=host_env_for_subprocess())
+        names = json.loads(proc.stdout.strip().splitlines()[-1])
+    except (OSError, subprocess.SubprocessError, ValueError, IndexError):
+        return None
+    return tuple(n for n in names if isinstance(n, str)) or None
+
+
+def _task_ignores(task_root: Path) -> set[str]:
+    """Rules the task's own [metadata.harbor.lint] ignore list switches off. Upstream CI
+    honours it, so this stage does too, and says so."""
+    try:
+        data = tomllib.loads((task_root / "task.toml").read_text())
+        ignore = data["metadata"]["harbor"]["lint"].get("ignore") or []
+    except (OSError, KeyError, TypeError, AttributeError, tomllib.TOMLDecodeError):
+        return set()
+    return {name for name in ignore if isinstance(name, str)}
+
+
+@dataclass
+class _Lint:
+    findings: list[dict] | None  # None: the run gave no answer
+    error: str = ""
+
+
+def _lint(task: Path, extra: list[str]) -> _Lint:
+    """One `harbor lint` run with the vendored dataset rules. Exit 0 = no findings, 1 = findings,
+    2 = Harbor could not lint (a rule raised, a compose file it cannot load, a bad option)."""
+    timeout = get_settings().tb_check_timeout_sec
+    cmd = [
+        get_settings().harbor_bin, "lint", f"{task}/", "--dataset", str(DATASET),
+        "--dangerously-trust-dataset", "--output-format", "json", *extra,
+    ]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env=host_env_for_subprocess())
+    except subprocess.TimeoutExpired:
+        return _Lint(None, f"timed out after {timeout}s on this machine (raise TB_CHECK_TIMEOUT_SEC)")
+    except OSError as exc:
+        return _Lint(None, f"`harbor` could not be started: {exc}")
+    if proc.returncode in (0, 1):
+        try:
+            findings = json.loads(proc.stdout or "[]")
+            if isinstance(findings, list):
+                return _Lint(findings)
+        except json.JSONDecodeError:
+            pass
+    detail = (proc.stderr or proc.stdout or "").strip().splitlines()
+    return _Lint(None, f"`harbor lint` exited {proc.returncode}: {detail[-1] if detail else 'no output'}")
+
+
+def _where(finding: dict, root: Path) -> str:
+    path = str(finding.get("path") or "")
+    try:
+        path = Path(path).resolve().relative_to(root.resolve()).as_posix()
+    except (ValueError, OSError):
         pass
-    try:
-        import _winapi
-
-        _winapi.CreateJunction(str(target), str(link))
-    except (ImportError, OSError):
-        shutil.copytree(target, link, symlinks=True)
+    line = finding.get("line")
+    return f"{path}:{line}" if path and line else path
 
 
-def vendor_info() -> dict:
-    """The upstream commit the vendored checks come from, its age, a reminder to diff
-    against upstream when it is old, and how many check scripts run, so every result
-    says which rule set it ran."""
-    return checks_info()
+def _result(name: str, findings: list[dict], root: Path, task_root: Path, advisory: bool) -> TbCheckResult:
+    lines = [f"{_where(f, root)}: {f.get('message', '')}".lstrip(": ") for f in findings]
+    if advisory:
+        return TbCheckResult(name, True, "\n".join(f"WARN {line}" for line in lines))
+    output = "\n".join(lines)
+    if lines and name == "terminal-bench/task-fields":
+        output = _explain_task_fields(task_root, output)
+    return TbCheckResult(name, not lines, output)
 
 
 def run_tb_static_checks(task_root: Path) -> TbStaticCheckReport:
-    """Runs every vendored check-*.sh against task_root, one process each,
-    same as Terminal-Bench's own CI does (.github/workflows/static-checks.yml).
+    """Runs Terminal-Bench's vendored lint rules on task_root through `harbor lint`, as
+    upstream CI (.github/workflows/lint-tasks.yml) does: one run for the default rules
+    (blocking upstream: the terminal-bench/* rules, Harbor's default built-ins and
+    unpinned-image) and one for the opt-in advisory rules (cpu-threads, non-blocking
+    upstream). Each result is one rule: passed when it has no finding.
 
-    Some of these scripts internally re-split a path on an unquoted variable
-    (e.g. check-separate-verifier.sh's `for task_dir in $TASK_DIRS`, no
-    quotes), which breaks on any whitespace in the path -- true of this repo's
-    own checkout ("Task Evaluator", with a space) on at least one machine.
-    That's a bug in the vendored, upstream script, not something to patch in
-    a "verbatim, unmodified" vendor copy -- so a space-free link to
-    task_root is created instead and passed to every script, named using
-    _expected_slug so check-task-package-name.sh compares against the
-    task's own declared name rather than this platform's generic folder
-    layout."""
+    The task is linted as a copy in a folder named after its [task] name (see
+    _expected_slug): `harbor lint` resolves symlinks, so a link would not do. If a run
+    gives no answer (a rule raised, a timeout), every rule of that run is retried on its own,
+    so one broken rule shows "not run" and the others still report."""
     report = TbStaticCheckReport()
-    if not _CHECKS_DIR.is_dir():
-        report.results.append(
-            TbCheckResult("vendor_missing", False, f"{_CHECKS_DIR} not found")
-        )
+    default, opt_in = rules()
+    if not default and not opt_in:
+        report.results.append(TbCheckResult("vendor_missing", False, f"no lint rules found in {RULES_DIR}"))
+        return report
+    version = versions.harbor_version()
+    if versions.at_least(version, HARBOR_MIN_FOR_LINT_RULES) is False:
+        why = (f"not run: Terminal-Bench's lint rules need Harbor {HARBOR_MIN_FOR_LINT_RULES} or newer "
+               f"(`harbor lint --dataset`); this machine has {version}")
+        report.results.extend(TbCheckResult(name, False, why, skipped=True) for name in default + opt_in)
         return report
 
-    with tempfile.TemporaryDirectory(prefix="tb-checks-") as tmp:
-        clean_path = Path(tmp) / _expected_slug(task_root)
-        _link_task(task_root.resolve(), clean_path)
-        try:
-            _run_scripts(task_root, clean_path, report, _script_env(Path(tmp)))
-        finally:
-            # Remove the link itself first, so cleaning up the temp dir can
-            # never reach through it into the task.
-            if clean_path.is_symlink():
-                clean_path.unlink()
-            elif os.path.isjunction(clean_path):
-                os.rmdir(clean_path)
+    # Harbor's default built-ins run in the same `harbor lint` call; ask Harbor which they are.
+    default = sorted(set(default) | set(harbor_default_rules() or ()))
+    ignored = _task_ignores(task_root)
+    with tempfile.TemporaryDirectory(prefix="tb-lint-") as tmp:
+        root = Path(tmp) / _expected_slug(task_root)
+        # symlinks=True: a link in the task is copied as a link, never followed out of it.
+        shutil.copytree(task_root, root, symlinks=True)
+        for names, advisory in ((default, False), (opt_in, True)):
+            names = [n for n in names if n not in ignored]
+            if not names:
+                continue
+            # Opt-in rules run only when selected; selecting on the command line also replaces the
+            # defaults, so that run holds just them.
+            extra = [arg for n in names for arg in ("--select", n)] if advisory else []
+            run = _lint(root, extra)
+            if run.findings is not None and not advisory:
+                # A rule that reported but is not in the list (Harbor's built-ins, when Harbor could
+                # not be asked for them) still gets its result: a finding is never dropped.
+                known = set(names) | set(opt_in) | ignored
+                names = names + sorted({str(f.get("rule")) for f in run.findings if f.get("rule")} - known)
+            for name in names:
+                if run.findings is not None:
+                    found = [f for f in run.findings if f.get("rule") == name]
+                else:
+                    alone = _lint(root, ["--select", name])
+                    if alone.findings is None:
+                        report.results.append(TbCheckResult(name, False, f"not run: {alone.error}", skipped=True))
+                        continue
+                    found = [f for f in alone.findings if f.get("rule") == name]
+                report.results.append(_result(name, found, root, task_root, advisory))
+    for name in sorted(ignored & set(default + opt_in)):
+        report.results.append(
+            TbCheckResult(name, True, "not checked: this task's own [metadata.harbor.lint] ignore list switches it off, "
+                                      "which upstream CI honours too")
+        )
+    report.results.sort(key=lambda r: r.name)
     return report
 
 
-def _script_env(tmp: Path) -> dict[str, str]:
-    """PATH with `python3` resolving to this backend's own interpreter. The
-    scripts run `python3 -I` (check-compose-volumes parses compose files with
-    PyYAML), and isolated mode skips the user site, so a machine whose python3
-    has PyYAML only as a user install (or not at all) failed that check on
-    every compose file with "No module named 'yaml'". The backend's
-    interpreter has PyYAML (a declared dependency). backend/.tools/bin comes next,
-    so check-image-digests finds the dockerfile-pin the install script put there."""
-    shim = tmp / "python-shim"
-    shim.mkdir()
-    python3 = shim / "python3"
-    python3.write_text(f'#!/bin/sh\nexec "{Path(sys.executable).as_posix()}" "$@"\n')
-    python3.chmod(0o755)
-    path = os.pathsep.join([str(shim), str(TOOLS_BIN), os.environ.get("PATH", "")])
-    return {**os.environ, "PATH": path}
-
-
-def _run_scripts(task_root: Path, clean_path: Path, report: TbStaticCheckReport, env: dict[str, str]) -> None:
-    # The trailing slash matters: clean_path is a symlink, and `find <symlink>` without it does not
-    # descend, so check-canary, check-compose-volumes and check-test-file-references found no files
-    # and passed vacuously (found by comparing the guide with the platform's own output).
-    timeout = get_settings().tb_check_timeout_sec
-    for script in sorted(_CHECKS_DIR.glob("check-*.sh")):
-        try:
-            proc = subprocess.run(
-                [_bash(), str(script), str(clean_path) + "/"],
-                capture_output=True, text=True, timeout=timeout, env=env,
-            )
-            passed = proc.returncode == 0
-            output = (proc.stdout or "") + (proc.stderr or "")
-        except subprocess.TimeoutExpired:
-            # A check that ran out of time gave no answer: not run, never a fail or a pass.
-            # check-canary forks grep per file and needs 20-30 s on Windows for a 130-file task.
-            report.results.append(
-                TbCheckResult(
-                    script.stem, False,
-                    f"not run: timed out after {timeout}s on this machine (raise TB_CHECK_TIMEOUT_SEC)",
-                    skipped=True,
-                )
-            )
-            continue
-        missing = _MISSING_TOOL_RE.search(output) if not passed else None
-        if missing:
-            report.results.append(
-                TbCheckResult(
-                    script.stem, False,
-                    f"not run: needs the `{missing.group(1)}` CLI "
-                    "(uv run python scripts/install_dockerfile_pin.py; see vendor/tb_checks/PROVENANCE.md)",
-                    skipped=True,
-                )
-            )
-            continue
-        if not passed and script.stem == "check-task-fields":
-            output = _explain_task_fields(task_root, output)
-        report.results.append(TbCheckResult(script.stem, passed, output))
+def vendor_info() -> dict:
+    """The upstream commit the vendored lint rules come from, its age, a reminder to diff
+    against upstream when it is old, and how many rules run, so every result says which rule
+    set it ran."""
+    return lint_info()

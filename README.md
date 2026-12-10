@@ -203,7 +203,7 @@ declared solution.
 | Image Contents **(4.1)** | After every build, lists the files and package versions the agent's container really has. Sufficiency uses it to tell files that never reach the container from visible ones. | Docker |
 | Fresh Build **(4.1)** | Rebuilds with no cache and freshly pulled base images, then runs every declared solution once with every `RUN` step redone; passes only when each scores 1. Catches a dependency that no longer installs. | Docker, slow |
 | Static Checks | Mechanical checks of `instruction.md`, `test.sh`, Dockerfile and zip layout, plus hygiene: named volumes, unpinned installs, `curl \| sh`, key-like strings, x86-only downloads, dangling paths, files that differ between `environment/` and `tests/`, tools the tests need, instruction length, whether the solution reads `tests/`. **(4.1)** Also grader isolation (the verifier importing or running agent code, `eval`/pickle in the grader, results in `/tmp`, reward-file reset), reproducibility (wall-clock assertions, one-sample timing, timed repeats on one input, unpinned images and dependencies, run-time downloads), a grader trusting a success word the agent's program prints or text in Lean's output, grader rules taken from the post-fixes Flags (SQL without `pg_catalog.` in the agent's database, root unpacking an agent archive, superuser SQL, interpreter flags the instruction does not mention, only the public canary, a canary reused from another task, rubric files in the reward, a data path from the environment, agent code with no memory or size bound, a case budget over the verifier timeout; all warn), `.harborignore` (a rule that removes `test.sh`/`solve.sh` or a file still named elsewhere, and authoring tools like a generator left in `tests/` where agent code the grader runs can read them; Tier 0, the Tier 1 hint and the Worker probe use the same rule as Harbor) and scoring-file checks. | none |
-| TB Static Checks | Terminal-Bench's own `check-*.sh` scripts, vendored verbatim. **(4.1)** Refreshed to upstream `3ed8cf9` (29 scripts; six fixed upstream since `bdf6034`, see `backend/vendor/tb_checks/PROVENANCE.md`). The scripts need Python 3.11+ and run with the backend's own interpreter. A check that cannot run (tool missing, or past `TB_CHECK_TIMEOUT_SEC`) is not a pass. `check-image-digests` needs `dockerfile-pin`, which the backend installs by itself at startup when it is missing (`AUTO_INSTALL_TOOLS`, on by default; needs internet once). On a network that blocks GitHub, run `uv run python scripts/install_dockerfile_pin.py --archive <file>` from `backend/`. | none |
+| TB Static Checks | What upstream Terminal-Bench's lint checks: its own `harbor lint` rules (25: 23 `terminal-bench/*` rules, Harbor's `unpinned-image`, and the advisory `terminal-bench/cpu-threads`) plus Harbor's 16 default built-in rules, as upstream's CI runs them. The rules are vendored verbatim at upstream `d675993` in `backend/vendor/tb_lint/`. Upstream replaced its 29 bash `check-*.sh` scripts with these rules on 2026-12-02; `PROVENANCE.md` there maps each old script to its rule. Needs Harbor 0.28.0 or newer (`harbor lint --dataset`). A rule that cannot run (it raised, or past `TB_CHECK_TIMEOUT_SEC`) is not a pass. | none |
 | Leakage Scan | Unedited LLM chat artifacts. | none |
 | Answer Exposure **(4.1)** | Can the agent find the answer in its own files: answer-like names, a `.git` folder, copies of `solution/` or `tests/` files, values the tests compare against. | none |
 | AI Detection | Terminal-Bench's three AI-usage layers side by side: written policy, Rubric Check opinion, and a GPTZero measurement. | GPTZero key |
@@ -450,13 +450,14 @@ Rules for authors: [`docs/task-toml-format.md`](docs/task-toml-format.md). Stati
   used internally, but persists the result as its own stage so it's independently visible and part of
   the evidence bundle below. No Docker, no LLM cost. Advisory.
 - **TB Static Checks**: a second, separate stage running Terminal-Bench's own official static checks
-  (`backend/vendor/tb_checks/`, 29 `check-*.sh` scripts vendored verbatim from
-  `harbor-framework/terminal-bench` at a pinned commit -- see `PROVENANCE.md` there). This is not a
+  (`backend/vendor/tb_lint/`, its `harbor lint` rules vendored verbatim from
+  `harbor-framework/terminal-bench` at a pinned commit -- see `PROVENANCE.md` there; they replaced
+  upstream's 29 `check-*.sh` scripts on 2026-12-02 and need Harbor 0.28.0+). This is not a
   replacement for the platform's own Static Checks above -- the two rule sets barely overlap (TB's
   checks framework compliance: canary, dockerfile platform/sanity, separate verifier, task fields,
   absolute paths; ours checks platform-specific hygiene: instruction word count, Dockerfile digest
   pinning) -- so both run. The task folder name is checked by the platform's own Static Checks
-  (`task_folder_name`), because here the scripts run against a link named after `[task] name`. No Docker,
+  (`task_folder_name`), because here the rules run against a copy named after `[task] name`. No Docker,
   no LLM cost. Advisory.
 - **AI Detection**: Terminal-Bench's own Layer 3 AI-usage detection (`backend/vendor/tb_checks/`,
   `check_ai_detection.py`, same pinned commit) -- calls the real GPTZero API against

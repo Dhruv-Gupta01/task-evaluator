@@ -1249,7 +1249,7 @@ async def trigger_static_checks(submission_id: str, db: Session = Depends(get_db
 
 @router.post("/submissions/{submission_id}/tb-static-checks", status_code=202)
 async def trigger_tb_static_checks(submission_id: str, db: Session = Depends(get_db)) -> dict[str, str]:
-    """Terminal-Bench's own official static checks (vendor/tb_checks/). No
+    """Terminal-Bench's own official static checks, its `harbor lint` rules (vendor/tb_lint/). No
     Docker, no LLM budget -- only needs the submission extracted. Separate
     from static-checks above, which runs a different, platform-specific rule
     set -- neither replaces the other."""

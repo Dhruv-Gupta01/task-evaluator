@@ -2,14 +2,17 @@
 
     uv run python backend/scripts/diff_vendored_checks.py
 
-Clones upstream (shallow) into a temp dir and compares scripts/checks/ with
-backend/vendor/tb_checks/scripts/ and docs/prompts/ with backend/vendor/tb_prompts/.
+Clones upstream (shallow) into a temp dir and compares scripts/lint/rules/ with
+backend/vendor/tb_lint/rules/, the lint section of tasks/dataset.toml with
+backend/vendor/tb_lint/dataset.toml, scripts/checks/check_ai_detection.py with its copy in
+backend/vendor/tb_checks/scripts/, and docs/prompts/ with backend/vendor/tb_prompts/.
 It only prints: update the vendored files and PROVENANCE.md by hand after reading
 the differences, so a refresh never changes results unnoticed.
 """
 
 import difflib
 import subprocess
+import tomllib
 import sys
 import tempfile
 from pathlib import Path
@@ -17,9 +20,26 @@ from pathlib import Path
 UPSTREAM = "https://github.com/harbor-framework/terminal-bench"
 VENDOR = Path(__file__).resolve().parents[1] / "vendor"
 PAIRS = (
-    ("scripts/checks", VENDOR / "tb_checks" / "scripts"),
+    ("scripts/lint/rules", VENDOR / "tb_lint" / "rules"),
     ("docs/prompts", VENDOR / "tb_prompts"),
 )
+# Single files whose upstream folder holds other files the platform does not use.
+FILES = (("scripts/checks/check_ai_detection.py", VENDOR / "tb_checks" / "scripts" / "check_ai_detection.py"),)
+
+
+def _lint_section(path: Path, rules_path: str) -> dict | None:
+    """A dataset.toml's [metadata.harbor.lint], with its rules path made comparable."""
+    try:
+        lint = tomllib.loads(path.read_text())["metadata"]["harbor"]["lint"]
+    except (OSError, KeyError, TypeError, tomllib.TOMLDecodeError):
+        return None
+    return {**lint, "rules": ["<rules>" if r == rules_path else r for r in lint.get("rules", [])]}
+
+
+def _show(label: str, a: str, b: str) -> None:
+    print(f"CHANGED: {label}")
+    diff = difflib.unified_diff(a.splitlines(), b.splitlines(), "vendored", "upstream", lineterm="", n=1)
+    print("\n".join(list(diff)[:40]), "\n")
 
 
 def main() -> int:
@@ -45,9 +65,20 @@ def main() -> int:
                 a, b = (local / name).read_text(errors="replace"), (up / name).read_text(errors="replace")
                 if a != b:
                     changed += 1
-                    print(f"CHANGED: {upstream_dir}/{name}")
-                    diff = difflib.unified_diff(a.splitlines(), b.splitlines(), "vendored", "upstream", lineterm="", n=1)
-                    print("\n".join(list(diff)[:40]), "\n")
+                    _show(f"{upstream_dir}/{name}", a, b)
+        for upstream_file, local_file in FILES:
+            up = Path(tmp) / upstream_file
+            if not up.is_file():
+                print(f"REMOVED upstream: {upstream_file}")
+                changed += 1
+            elif up.read_text(errors="replace") != local_file.read_text(errors="replace"):
+                changed += 1
+                _show(upstream_file, local_file.read_text(errors="replace"), up.read_text(errors="replace"))
+        ours = _lint_section(VENDOR / "tb_lint" / "dataset.toml", "rules")
+        theirs = _lint_section(Path(tmp) / "tasks" / "dataset.toml", "../scripts/lint/rules")
+        if ours != theirs:
+            changed += 1
+            print(f"CHANGED: tasks/dataset.toml [metadata.harbor.lint]\n  vendored: {ours}\n  upstream: {theirs}\n")
         print(f"{changed} file(s) differ." if changed else "Vendored files match upstream.")
         return 0
 

@@ -2531,8 +2531,8 @@ async def run_static_checks_stage(submission_id: str) -> None:
 
 
 async def run_tb_static_checks_stage(submission_id: str) -> None:
-    """Advisory-only: Terminal-Bench's own official static checks
-    (vendor/tb_checks/, see PROVENANCE.md there) -- framework-compliance
+    """Advisory-only: Terminal-Bench's own official static checks, its `harbor lint`
+    rules (vendor/tb_lint/, see PROVENANCE.md there) -- framework-compliance
     rules maintained upstream, not by us. Persisted as its own Run
     (kind="tb_static_checks"), separate from and not a replacement for
     "static_checks" (services/static_checks.py), which checks a different,
@@ -2569,7 +2569,8 @@ async def run_tb_static_checks_stage(submission_id: str) -> None:
                 "fail_count": report.fail_count,
                 "skip_count": report.skip_count,
                 "ran_count": report.ran_count,
-                "script_count": vendor["scripts"],
+                # Every rule the card lists: Terminal-Bench's, Harbor's default built-ins, cpu-threads.
+                "rule_count": len(report.results),
                 "vendor": vendor,
                 "results": [
                     {"name": r.name, "passed": r.passed, "output": r.output, "skipped": r.skipped}
