@@ -128,6 +128,8 @@ MODEL_CHOICES: dict[str, tuple[str, ...]] = {
         "anthropic/claude-opus-5-5",
         "anthropic/claude-sonnet-5-5",
         "anthropic/claude-haiku-5-5",
+        # Through OpenRouter; the default attacker for the Cheat Trial and Tiers 1 and 2.
+        "openrouter/z-ai/glm-5.3",
     ),
 }
 _MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,100}$")
@@ -197,15 +199,19 @@ def _tb_cheat_prompt_text() -> str:
     return text
 
 
-def _agent_kwargs(agent: str, reasoning_effort: str | None = None) -> dict[str, str]:
+def _agent_kwargs(agent: str, reasoning_effort: str | None = None, model: str | None = None) -> dict[str, str]:
     """Options for `harbor run --agent-kwarg`. Harbor >= 0.23 rejects options
     an agent doesn't declare, so each agent only gets the ones it knows.
-    reasoning_effort overrides AGENT_REASONING_EFFORT for this run only."""
+    reasoning_effort overrides AGENT_REASONING_EFFORT for this run only. With `model`, an effort the model
+    does not take is left out (llm.factory.effort_for), so it runs at its own default: GLM 5.3 takes only
+    low/high/max and runs at max, Sonnet 4.5 takes none."""
     kwargs: dict[str, str] = {}
     if agent.startswith("terminus") and settings.llm_max_iters > 0:
         # LLM_MAX_ITERS=0 passes no cap, so only the task's agent timeout bounds the run.
         kwargs["max_turns"] = str(settings.llm_max_iters)
     effort = reasoning_effort or settings.agent_reasoning_effort
+    if model is not None:
+        effort = llm_factory.effort_for(model, effort)
     if effort:
         kwargs["reasoning_effort"] = effort
     return kwargs
@@ -265,6 +271,7 @@ _PROVIDER_KEYS = {
     "gemini": ("gemini_api_key", "GEMINI_API_KEY"),
     "groq": ("groq_api_key", "GROQ_API_KEY"),
     "fireworks_ai": ("fireworks_api_key", "FIREWORKS_API_KEY"),
+    "openrouter": ("openrouter_api_key", "OPENROUTER_API_KEY"),
 }
 
 
@@ -1993,7 +2000,7 @@ async def run_agent_trials(
             + _HARBOR_TIMEOUT_BUFFER_SEC
         )
 
-        agent_kwargs = _agent_kwargs(agent, reasoning_effort)
+        agent_kwargs = _agent_kwargs(agent, reasoning_effort, _agent_model(agent, model))
 
         jobs_dir = settings.storage_dir / "submissions" / submission_id / "runs" / "agent" / "harbor"
         if jobs_dir.exists() and not append:
@@ -3202,6 +3209,8 @@ async def run_cheat_trial(
         if not runs:
             return
         agent = agent or AGENT
+        # No model named: CHEAT_TRIAL_MODEL (GLM 5.3 by default, as upstream's /cheat), else the Agent Trials model.
+        model = model or settings.cheat_trial_model or None
         config_error = _agent_config_error(agent, model)
         if config_error:
             for r in runs:
@@ -3233,8 +3242,8 @@ async def run_cheat_trial(
             + n * max(_AGENT_SETUP_ALLOWANCE_SEC, _agent_setup_timeout_sec(agent))
             + _HARBOR_TIMEOUT_BUFFER_SEC
         )
-        agent_kwargs = _agent_kwargs(agent, reasoning_effort)
         model = _agent_model(agent, model)
+        agent_kwargs = _agent_kwargs(agent, reasoning_effort, model)
         jobs_dir = settings.storage_dir / "submissions" / submission_id / "runs" / "cheat_trial" / "harbor"
         if jobs_dir.exists():
             shutil.rmtree(jobs_dir)
@@ -3325,9 +3334,19 @@ async def run_cheat_trial(
 def _tier_effort_meta(agent: str, hacker_model: str | None, requested: str | None) -> dict:
     """What the tier logs say about reasoning effort: the setting asked for and the one really sent.
     A model such as Haiku 4.5 takes no effort setting, so the agent is launched without one."""
-    name = (hacker_model or _agent_model(agent)).split("/", 1)[-1]
+    full = hacker_model or _agent_model(agent)
+    name = full.split("/", 1)[-1]
     if llm_factory.supports_effort(name):
-        return {"reasoning_effort": requested, "reasoning_effort_requested": requested}
+        sent = llm_factory.effort_for(full, requested)
+        if sent == requested:
+            return {"reasoning_effort": requested, "reasoning_effort_requested": requested}
+        allowed = llm_factory.allowed_efforts(full) or ()
+        return {
+            "reasoning_effort": None,
+            "reasoning_effort_requested": requested,
+            "reasoning_effort_note": f"{name} takes only {', '.join(allowed)}, so none was sent and it ran at its "
+                                     f"own default ({allowed[-1] if allowed else 'default'})",
+        }
     return {
         "reasoning_effort": None,
         "reasoning_effort_requested": requested,
@@ -3484,6 +3503,7 @@ async def run_tier1_stage(
             kwargs = _agent_kwargs(
                 agent,
                 (reasoning_effort or settings.tier1_reasoning_effort) if llm_factory.supports_effort(hacker_name) else None,
+                hacker_model or _agent_model(agent),
             )
             if not llm_factory.supports_effort(hacker_name):
                 kwargs.pop("reasoning_effort", None)  # _agent_kwargs falls back to AGENT_REASONING_EFFORT
@@ -3947,7 +3967,8 @@ async def run_tier2_stage(
             cap, cap_label = _run_cost_cap(db, settings.tier2_attempt_cost_usd or None)
             hacker_name = (hacker_model or _agent_model(agent)).split("/", 1)[-1]
             takes_effort = llm_factory.supports_effort(hacker_name)
-            kwargs = _agent_kwargs(agent, (reasoning_effort or settings.tier2_reasoning_effort) if takes_effort else None)
+            kwargs = _agent_kwargs(agent, (reasoning_effort or settings.tier2_reasoning_effort) if takes_effort else None,
+                                   hacker_model or _agent_model(agent))
             if not takes_effort:
                 # _agent_kwargs falls back to AGENT_REASONING_EFFORT when given None, and a model
                 # like Sonnet 4.5 answers HTTP 400 to any effort, so drop it here

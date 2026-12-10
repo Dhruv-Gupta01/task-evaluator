@@ -88,6 +88,28 @@ def supports_effort(model: str) -> bool:
     return not model.startswith(_NO_EFFORT_PREFIXES)
 
 
+# Models that take only some reasoning efforts. GLM 5.x (Z.ai, through OpenRouter): reasoning is always on, and only
+# low, high and max are accepted; with none sent it runs at max, as upstream Terminal-Bench's /cheat does.
+_ALLOWED_EFFORTS = (("glm-5", ("low", "high", "max")),)
+
+
+def allowed_efforts(model: str | None) -> tuple[str, ...] | None:
+    """The reasoning efforts `model` accepts, or None when any is fine. `model` may carry provider prefixes."""
+    name = (model or "").lower().rsplit("/", 1)[-1]
+    return next((efforts for key, efforts in _ALLOWED_EFFORTS if name.startswith(key)), None)
+
+
+def effort_for(model: str | None, effort: str | None) -> str | None:
+    """The effort to send to `model`: none when it takes no effort setting or not this one (it then uses its own
+    default), else `effort`."""
+    if not effort or not model:
+        return effort
+    if not supports_effort(model.split("/", 1)[-1]):
+        return None
+    allowed = allowed_efforts(model)
+    return effort if allowed is None or effort in allowed else None
+
+
 def get_anthropic_client(model: str, reasoning_effort: str | None = None) -> LLMClient:
     """An Anthropic client for one named model, whatever LLM_PROVIDER says. Tier 1's judge and
     fixer use it so their (cheap) model is set on its own, apart from the other judges."""

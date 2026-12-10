@@ -1004,6 +1004,7 @@ def _litellm_key_env() -> dict[str, str]:
         "GROQ_API_KEY": settings.groq_api_key,
         "FIREWORKS_API_KEY": settings.fireworks_api_key,
         "FIREWORKS_AI_API_KEY": settings.fireworks_api_key,
+        "OPENROUTER_API_KEY": settings.openrouter_api_key,
     }
     return {k: v for k, v in keys.items() if v}
 

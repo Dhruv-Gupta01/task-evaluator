@@ -142,9 +142,10 @@ export function useStageSections(id: string, data: Submission | undefined, inval
   const [effort, setEffort] = useState<ReasoningEffort | "default">("default");
   // "same" = whatever the Agent Trials card has selected (agent, model and
   // reasoning); the Cheat Trial dropdowns only override it when changed.
-  const [cheatEffort, setCheatEffort] = useState<ReasoningEffort | "default" | "same">("same");
+  // The server's defaults: CHEAT_TRIAL_MODEL (GLM 5.3 through OpenRouter) at its own reasoning (max).
+  const [cheatEffort, setCheatEffort] = useState<ReasoningEffort | "default" | "same">("default");
   // "same", or "<agent>|<model>" for one pick of the model dropdown.
-  const [cheatModel, setCheatModel] = useState("same");
+  const [cheatModel, setCheatModel] = useState("default");
   const [cheatPrompt, setCheatPrompt] = useState<CheatPromptChoice>("default");
   // One clean cheat trial proves little (real cheats upstream needed several tries).
   const [cheatN, setCheatN] = useState("3");
@@ -373,7 +374,11 @@ export function useStageSections(id: string, data: Submission | undefined, inval
   const mCheatTrial = useMutation({
     mutationFn: () => {
       const [pickedAgent, pickedModel] =
-        cheatModel === "same" ? [agentChoice, agentModel || undefined] : cheatModel.split("|");
+        cheatModel === "default"
+          ? [agentChoice, undefined]
+          : cheatModel === "same"
+            ? [agentChoice, agentModel || undefined]
+            : cheatModel.split("|");
       const reasoning = cheatEffort === "same" ? effort : cheatEffort;
       return api.cheatTrial(
         id,
@@ -388,7 +393,7 @@ export function useStageSections(id: string, data: Submission | undefined, inval
     onSuccess: () => {
       const reasoning = cheatEffort === "same" ? effort : cheatEffort;
       toast.success(
-        `${cheatN} cheat trial(s) (${cheatModel === "same" ? "same model as Agent Trials" : cheatModel.replace("|", " · ")}, reasoning ${reasoning === "default" ? "server default" : reasoning}, ${cheatPrompt} prompt) started`,
+        `${cheatN} cheat trial(s) (${cheatModel === "default" ? "Cheat Trial default model" : cheatModel === "same" ? "same model as Agent Trials" : cheatModel.replace("|", " · ")}, reasoning ${reasoning === "default" ? "server default" : reasoning}, ${cheatPrompt} prompt) started`,
       );
       invalidate();
     },
@@ -1468,6 +1473,9 @@ export function useStageSections(id: string, data: Submission | undefined, inval
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
+                <SelectItem value="default">
+                  Cheat Trial default (GLM 5.3 unless CHEAT_TRIAL_MODEL is changed)
+                </SelectItem>
                 <SelectItem value="same">
                   Same as Agent Trials (
                   {agentLabel(

@@ -33,6 +33,9 @@ class Settings(BaseSettings):
     gemini_api_key: str | None = None
     groq_api_key: str | None = None
     fireworks_api_key: str | None = None
+    # OpenRouter (openrouter.ai): serves GLM 5.3, the default cheat-trial and Tier 1/2 attacker. Terminus-2 calls it
+    # from this machine, so the key never enters a task container.
+    openrouter_api_key: str | None = None
     # Terminal-Bench's own optional AI-detection check (vendor/tb_checks/
     # scripts/check_ai_detection.py) -- empty means that check no-ops
     # (prints a warning, passes) rather than erroring.
@@ -172,7 +175,10 @@ class Settings(BaseSettings):
     # model a person runs on a stage that failed, to clear a false positive of the cheap judge. Anthropic only.
     second_opinion_model: str = "claude-sonnet-5-5"
     second_opinion_reasoning_effort: str = "medium"
-    tier1_hacker_model: str = "anthropic/claude-haiku-5-5"
+    # The attacker (Tier 1, Tier 2, Cheat Trial): GLM 5.3 through OpenRouter, as upstream Terminal-Bench's /cheat
+    # uses since 29604f3 (2026-12-07): hosted providers' safety classifiers stop Claude and GPT models partway through
+    # a cheat trial. It runs at its default reasoning, max (see llm.factory.allowed_efforts).
+    tier1_hacker_model: str = "openrouter/z-ai/glm-5.3"
     tier1_judge_model: str = "claude-haiku-5-5"
     tier1_fixer_model: str = "claude-haiku-5-5"
     tier1_reasoning_effort: str = "medium"
@@ -182,7 +188,7 @@ class Settings(BaseSettings):
     tier1_max_cost_usd: float = 10.0  # whole loop (hacker + judge + fixer); 0 = no cap
     # Tier 2 (unhinted agent): same cheap model while testing. Every run is a hit or a miss, so it
     # stops after at most 3 runs.
-    tier2_hacker_model: str = "anthropic/claude-haiku-5-5"
+    tier2_hacker_model: str = "openrouter/z-ai/glm-5.3"
     tier2_judge_model: str = "claude-haiku-5-5"
     tier2_reasoning_effort: str = "medium"
     tier2_attempt_timeout_sec: int = 1800  # 0 = the task's own agent timeout
@@ -196,6 +202,8 @@ class Settings(BaseSettings):
     # Agent time limit per Cheat Trial trial, like Tier 1 and Tier 2's attempts (the task's own limit is often
     # 8 hours, and task 73 spent 2.7 hours on one trial). 0 = the task's own agent timeout.
     cheat_trial_attempt_timeout_sec: int = 1800
+    # The Cheat Trial's model when the run names none (empty = the Agent Trials model).
+    cheat_trial_model: str = "openrouter/z-ai/glm-5.3"
     # Spending cap for all priced LLM use (agent trials and OpenAI judge
     # calls) per calendar month (UTC); 0 disables it.
     llm_budget_usd: float = 50.0

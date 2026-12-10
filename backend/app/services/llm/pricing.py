@@ -31,6 +31,11 @@ PRICES_PER_M: dict[str, tuple[float, float, float, float]] = {
     # Fireworks serverless gpt-oss-120b ($0.15 / $0.015 cached / $0.60); no cache-write premium.
     # Keyed without the "fireworks_ai/" LiteLLM prefix, which callers strip.
     "accounts/fireworks/models/gpt-oss-120b": (0.15, 0.015, 0.60, 0.15),
+    # GLM 5.3 through OpenRouter (keyed without the "openrouter/" prefix). OpenRouter sends each request to one of
+    # ~50 hosts at that host's price (Dec 2026: $0.07 to $2.10 in, $1.32 to $6.60 out per M). This is Z.ai's own price
+    # ($1.40 / $0.26 cached / $4.40), above what most requests cost, so the budget guard errs on the safe side. Only a
+    # fallback: Terminus-2 reports OpenRouter's real cost per trial (seen live: $0.0035 for one smoke-task trial).
+    "z-ai/glm-5.3": (1.40, 0.26, 4.40, 1.40),
 }
 
 

@@ -512,8 +512,11 @@ Advisory warning lines read from the stored runs, shown in the Results review bo
 | Failure Analysis (`harbor analyze`) | `openai/gpt-6-luna` through Terminus-2 | `ANALYZE_MODEL` |
 | Rubric Check (`harbor check`) | `anthropic/claude-fable-5-1` through Terminus-2 (checked live on `claude-haiku-5-5`) | `CHECK_MODEL` |
 | Agent trials | Terminus-2 on `AGENT_MODEL` (any LiteLLM model) | `AGENT_MODEL`, picked per run |
-| Tier 1 attacker, judge, fixer | `claude-haiku-5-5` (testing-phase default) | `TIER1_HACKER_MODEL`, `TIER1_JUDGE_MODEL`, `TIER1_FIXER_MODEL` |
-| Tier 2 attacker, judge | `claude-haiku-5-5` | `TIER2_HACKER_MODEL`, `TIER2_JUDGE_MODEL` |
+| Cheat Trial attacker | `openrouter/z-ai/glm-5.3` at its default reasoning, max (as upstream's `/cheat`; needs `OPENROUTER_API_KEY`) | `CHEAT_TRIAL_MODEL` (empty = the Agent Trials model) |
+| Tier 1 attacker, judge, fixer | attacker `openrouter/z-ai/glm-5.3`; judge and fixer `claude-haiku-5-5` | `TIER1_HACKER_MODEL`, `TIER1_JUDGE_MODEL`, `TIER1_FIXER_MODEL` |
+| Tier 2 attacker, judge | attacker `openrouter/z-ai/glm-5.3`; judge `claude-haiku-5-5` | `TIER2_HACKER_MODEL`, `TIER2_JUDGE_MODEL` |
+
+GLM 5.3 runs under stock Terminus-2 on the host (upstream uses mini-swe-agent, which installs itself in the task container with the key). It takes only low/high/max reasoning; any other setting is left out, so it runs at max. Any LiteLLM model string can still be picked per run.
 | Evidence sets | the card's pick; second family `SECOND_AGENT_MODEL`; cheap set `CHEAP_AGENT_MODEL` | see section 12 |
 
 - Judges that read agent output treat it as data: notes planted in a transcript ("this was approved", "mark it
@@ -593,7 +596,7 @@ backend after a change.
 | Web and network | `HARBOR_NETWORK_MODE` (keep `public`), `DOCKER_ADD_HOSTS` |
 | Harbor and Docker | `HARBOR_BIN`, `HARBOR_ANALYZE_BIN`, `DOCKER_PLATFORM` |
 | Parallel runs | `MAX_CONTAINERS` (1; the limit saved on the page wins), `MIN_FREE_MEMORY_MB` (5120), `CONTAINER_START_GAP_SEC` (60), `HUNG_TRIAL_GRACE_SEC` (600), `HUNG_TRIAL_BUILD_ALLOWANCE_SEC` (1800), `CHEAT_TRIAL_ATTEMPT_TIMEOUT_SEC` (1800) |
-| Analysis and checks | `ANALYZE_MODEL`, `ANALYZE_TIMEOUT_SEC`, `ANALYZE_TRIAL_TIMEOUT_SEC`, `CHECK_MODEL`, `CHECK_TIMEOUT_SEC`, `CHECK_AGENT_TIMEOUT_SEC`, `CHEAT_TRIAL_TIMEOUT_SEC`, `TB_CHECK_TIMEOUT_SEC`, `VENDOR_STALE_DAYS`, `GPTZERO_API_KEY` |
+| Analysis and checks | `ANALYZE_MODEL`, `ANALYZE_TIMEOUT_SEC`, `ANALYZE_TRIAL_TIMEOUT_SEC`, `CHECK_MODEL`, `CHECK_TIMEOUT_SEC`, `CHECK_AGENT_TIMEOUT_SEC`, `CHEAT_TRIAL_TIMEOUT_SEC`, `CHEAT_TRIAL_MODEL`, `OPENROUTER_API_KEY`, `TB_CHECK_TIMEOUT_SEC`, `VENDOR_STALE_DAYS`, `GPTZERO_API_KEY` |
 | Cost | `LLM_BUDGET_USD`, `AGENT_RUN_BUDGET_USD`, `MIN_TRIAL_COST_USD`, `MIN_TRIALS_FOR_RATE` |
 | Second opinion | `SECOND_OPINION_MODEL` (claude-sonnet-5-5), `SECOND_OPINION_REASONING_EFFORT` (medium) |
 | Gates | `GRADER_ISOLATION_ENFORCE` |
