@@ -4,6 +4,7 @@ import { toast } from "sonner";
 import { api, type PipelineOptions, type PipelineStage } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { NumberField } from "@/components/NumberField";
 import { RunGroupsPanel } from "@/components/RunGroupsPanel";
 
 const MARK: Record<PipelineStage["state"], { icon: string; tone: string; text: string }> = {
@@ -134,12 +135,11 @@ export function PipelinePanel({ id, onChange }: { id: string; onChange: () => vo
         ).map(([key, text]) => (
           <label key={key} className="flex items-center gap-1.5">
             {text}
-            <Input
-              type="number"
+            <NumberField
               className="h-8 w-20"
               value={chosen[key]}
               disabled={running || !chosen.include_agent_trials}
-              onChange={(e) => set({ [key]: Number(e.target.value) })}
+              onValue={(n) => set({ [key]: n })}
             />
           </label>
         ))}
