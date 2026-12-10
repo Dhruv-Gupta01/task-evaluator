@@ -533,7 +533,8 @@ async def trigger_regrade(
     this upload's own. The original runs are never changed: the result is its own `regrade`
     stage showing each trial's old and new reward. Advisory. The regrade costs no model; with
     `classify=true` a model also labels each changed trial expected, unexpected or unclear (one call per changed
-    trial, at most 12, counted in the monthly budget)."""
+    trial, at most 12, counted in the monthly budget). Refused when the earlier upload's trials ran a different
+    major [task] version (task_runner.regrade_version_skip, upstream's rule): those need new agent runs."""
     if kind not in _REGRADE_KINDS:
         raise HTTPException(status_code=400, detail=f"kind must be one of {', '.join(_REGRADE_KINDS)}")
     if source not in _REGRADE_SOURCES:
@@ -557,6 +558,9 @@ async def trigger_regrade(
     if not jobs:
         where = "an earlier upload of this task" if source == "previous" else "this upload"
         raise HTTPException(status_code=400, detail=f"no saved {kind} trials to re-score in {where}")
+    version_skip = task_runner.regrade_version_skip(src, submission)
+    if version_skip:
+        raise HTTPException(status_code=400, detail=version_skip)
     _queue_row(db, submission_id, "regrade")
     await task_queue.submit(f"{submission_id}:regrade", task_runner.run_regrade(submission_id, kind, source, classify))
     return {"status": "started"}

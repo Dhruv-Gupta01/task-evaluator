@@ -42,6 +42,7 @@ from app.services import (
     vendor_info,
     verifier_report,
     verifier_soak,
+    versioning,
     web_use,
 )
 from app.services.judge_guard import EVIDENCE_GUARD
@@ -1475,6 +1476,32 @@ def regrade_sources(db, submission: Submission, kind: str, source: str) -> tuple
     return src, chosen
 
 
+def regrade_versions(src: Submission | None, submission: Submission) -> dict:
+    """The [task] version the saved trials ran (the source upload's task.toml; Harbor records no
+    version on a local task's trials) and this upload's."""
+    def version(sub: Submission | None) -> str | None:
+        return versioning.task_version(Path(sub.extracted_path)) if sub is not None and sub.extracted_path else None
+    return {"source": version(src), "current": version(submission)}
+
+
+def regrade_version_skip(src: Submission | None, submission: Submission) -> str | None:
+    """Why saved trials of an earlier upload cannot be re-scored with this upload's grader, or None.
+    Upstream Terminal-Bench's rule (16bb329, 2026-12-08): a major version bump changes what the agent
+    sees, so trials that ran another major version need new agent runs, not a regrade. Minor and patch
+    bumps can be regraded, and so can uploads where either side has no X.Y.Z version."""
+    if src is None or src.id == submission.id:
+        return None
+    versions_ = regrade_versions(src, submission)
+    old, new = versioning.major(versions_["source"]), versioning.major(versions_["current"])
+    if old is None or new is None or old == new:
+        return None
+    return (
+        f"the earlier upload's trials ran task version {versions_['source']} and this upload is "
+        f"{versions_['current']}, a different major version: the agent saw a different task, so a regrade "
+        "cannot stand in for it. Run Agent Trials on this upload instead."
+    )
+
+
 def _regrade_item(job: Path, source_dir: Path | None, outcome: "harbor_runner.TrialOutcome") -> dict:
     """One saved trial's reward before and after the regrade."""
     old_reward = None
@@ -1597,6 +1624,8 @@ async def run_regrade(submission_id: str, kind: str = "agent", source: str = "pr
             {
                 "kind": kind,
                 "source": {"submission": src.id if src else None, "same_upload": bool(src and src.id == submission_id)},
+                # The [task] version the saved trials ran and this upload's (a different major is refused).
+                "versions": regrade_versions(src, submission),
                 "items": items,
                 "summary": summary,
                 "errors": errors,

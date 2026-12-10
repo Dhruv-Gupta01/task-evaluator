@@ -65,6 +65,12 @@ def task_version(root: Path) -> str | None:
     return str(version) if version is not None else None
 
 
+def major(version: str | None) -> int | None:
+    """The major number of an X.Y.Z version; None when it is missing or not X.Y.Z."""
+    m = _VERSION_RE.match(version or "")
+    return int(m.group(1)) if m else None
+
+
 def declared_class(old_version: str | None, new_version: str | None) -> str | None:
     """The bump between two X.Y.Z versions; None when either is missing or malformed, 'none' when equal."""
     a = _VERSION_RE.match(old_version or "")
