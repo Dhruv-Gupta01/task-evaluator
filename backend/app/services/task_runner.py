@@ -69,19 +69,29 @@ settings = get_settings()
 
 
 
-def _apply_trial_outcome(run: Run, outcome: "harbor_runner.TrialOutcome") -> None:
+def _apply_trial_outcome(run: Run, outcome: "harbor_runner.TrialOutcome", gate: str | None = None) -> None:
     """Fill a Harbor-backed run's reward fields from a trial. `reward` stays
-    the 0/1 the gates use (anything below 1.0 counts as a failure); the exact
-    reward and the verifier's per-test report are kept beside it so a 0.73 or
-    a 17-of-18 near miss is not lost."""
+    the 0/1 the gates use; the exact reward and the verifier's per-test report
+    are kept beside it so a 0.73 or a 17-of-18 near miss is not lost.
+
+    Agent trials: anything below 1.0 counts as a failure. The Oracle and Nop
+    gates (`gate="oracle"` / `"nop"`) follow upstream Terminal-Bench's validation
+    (075e636, 2026-12-09): the Oracle passes only at exactly 1 (a 1.5 is not a
+    pass) and Nop only at exactly 0 (any credit for doing nothing fails it, so a
+    0.5 is recorded as reward 1, which Nop shows as failed)."""
     run.raw_reward = outcome.reward
     run.verifier_json = json.dumps(outcome.report) if outcome.report else None
     if outcome.reward is None:
         run.status = "failed"
         run.reward = None
+        return
+    if gate == "oracle":
+        run.reward = 1 if outcome.reward == 1 else 0
+    elif gate == "nop":
+        run.reward = 0 if outcome.reward == 0 else 1
     else:
         run.reward = 1 if outcome.reward >= 1.0 else 0
-        run.status = "passed" if run.reward == 1 else "failed"
+    run.status = "passed" if run.reward == 1 else "failed"
 
 
 def _get_task_config(submission: Submission) -> TaskConfig:
@@ -997,8 +1007,8 @@ async def run_oracle_trials(submission_id: str, n: int, stress: bool = False) ->
                     Path(submission.extracted_path), "oracle", jobs_dir, job_name, timeout_sec,
                     extra_note=solution_note, agent_env=agent_env,
                 )
-            # The gate needs a perfect 1.0; any partial reward counts as 0.
-            _apply_trial_outcome(run, outcome)
+            # The gate needs exactly 1.0 (upstream's validation rule): a partial or a larger reward is a failure.
+            _apply_trial_outcome(run, outcome, gate="oracle")
             run.logs = outcome.logs
             _record_checksum(submission, run, outcome.task_checksum)
             run.finished_at = datetime.now(UTC)
@@ -1698,8 +1708,8 @@ async def _run_harbor_gate(submission_id: str, kind: str) -> None:
             timeout_sec,
         )
 
-        # The gate needs a perfect 1.0; any partial reward counts as 0.
-        _apply_trial_outcome(run, result)
+        # The gate needs an exact reward: Oracle exactly 1, Nop exactly 0.
+        _apply_trial_outcome(run, result, gate=kind if kind in ("oracle", "nop") else None)
         run.logs = result.logs
         _record_checksum(submission, run, result.task_checksum)
         run.finished_at = datetime.now(UTC)

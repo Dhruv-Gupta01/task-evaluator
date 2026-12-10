@@ -74,7 +74,7 @@ class SuggestedVerdict(BaseModel):
 class StageResult(BaseModel):
     status: StageStatus
     reward: int | None = None  # 0 | 1 | null
-    raw_reward: float | None = None  # Harbor's exact reward; reward is 1 only at >= 1.0
+    raw_reward: float | None = None  # Harbor's exact reward; reward is 1 at >= 1.0 (agent trials), exactly 1.0 (Oracle)
     verifier: VerifierReport | None = None
     suggested_verdict: SuggestedVerdict | None = None
     logs: str | None = None

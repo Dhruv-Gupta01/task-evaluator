@@ -202,7 +202,7 @@ def test_the_runner_passes_each_rows_solution_to_the_oracle(env, monkeypatch):
         return SimpleNamespace(reward=1.0, logs="", report=None, task_checksum=None)
 
     monkeypatch.setattr(task_runner.harbor_runner, "run_single", pretend)
-    monkeypatch.setattr(task_runner, "_apply_trial_outcome", lambda run, o: setattr(run, "reward", 1) or setattr(run, "status", "passed"))
+    monkeypatch.setattr(task_runner, "_apply_trial_outcome", lambda run, o, gate=None: setattr(run, "reward", 1) or setattr(run, "status", "passed"))
     asyncio.run(task_runner.run_oracle_trials("s1", 6))
     assert seen == ["1", "1", "1", "2", "2", "2"]
 
