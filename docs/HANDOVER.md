@@ -98,7 +98,7 @@ template: [`docs/submission-judge.md`](submission-judge.md).
 |---|---|
 | Build | Validates the task files, then builds `environment/Dockerfile`. |
 | Oracle | Runs every correct solution the task declares (at least two, `[metadata] oracle_solutions`) through Harbor, each at least 3 times, every run kept. Passes only when every solution has 3 passing runs and no run fails; Nop, Sufficiency, Agent Trials, the cheat trial, Tier 1, Tier 2, Run all tiers, the valid-variant, weak-answer and edge-case probes, and the hash proof refuse until then (Tier 0 and the Worker probe do not need it). A task with one solution, or two identical ones, is refused. Shows time, memory and the tests passed for each run, flags a run whose test count differs from the others, and marks a solution that mixes 1 and 0 as flaky. A "Run under CPU load" option adds stress runs outside the gate. |
-| Nop | A do-nothing agent must score 0. |
+| Nop | A do-nothing agent must score exactly 0 (partial credit fails it; the Oracle likewise needs exactly 1, as upstream's validation requires since 2026-12-09). |
 | Sufficiency | An LLM judge reads the instruction, the files the agent can see and the hidden tests, and lists requirements the tests enforce that the instruction does not establish. Can run 1 to 3 times; the majority decides and disagreement is shown. |
 | Agent Trials | Runs N real agent attempts with Terminus-2, the only agent (you pick the model, reasoning level and a cost cap). Shows pass rate, pass@k for every k, and each trial's tests, time, memory, tokens and cost. Trials Harbor says have no valid reward (cancelled, a verifier timeout, a NaN or infinite reward) are left out of the pass rate and pass@k. Failed trials are retried once automatically when Harbor's error policy says the failure is retryable or the log shows a known infrastructure error; a cancelled trial is never retried. A trial that scored 1 whose commands match a known way of faking a pass (a planted `conftest.py` hook, a written reward file, a program shadowing one the grader calls, a process left running, a look at the grader's files) is listed with the commands, and its suggested verdict is "unclear" instead of "pass"; the pass rate is unchanged. |
 
@@ -136,8 +136,8 @@ template: [`docs/submission-judge.md`](submission-judge.md).
 
 - **Changes banner**: compares an upload with the latest earlier upload of the same task name
   (amber when tests were removed or a version warning applies). It also says what kind of change it is
-  (major: instruction.md or environment/, run the agents again; minor: tests/, regrade; patch: anything
-  else), whether `[task] version` was bumped enough, and which locked items changed (canary, artifacts,
+  (major: instruction.md, environment/ or task.toml's [agent]/[environment]; run the agents again; minor: tests/
+  or task.toml's [verifier]/artifacts, regrade; patch: anything else), whether `[task] version` was bumped enough, and which locked items changed (canary, artifacts,
   timeouts, expected values, instruction.md), as warnings with no ruling. The name is `task.toml`'s `[task] name` without the
   `terminal-bench/` prefix, not the zip's file name, so a renamed zip still finds its earlier upload.
 - **Task version check**: every Oracle, Nop and agent run records the task checksum Harbor

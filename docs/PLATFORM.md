@@ -62,8 +62,9 @@ judge sees it apart from the tests, and the agent never does. Static Checks says
 template: [`docs/submission-judge.md`](submission-judge.md).
 
 **Versions.** A new upload of the same task is matched by `[task] name` without the `terminal-bench/` prefix
-(not the zip's file name). The Changes banner then says what kind of change it is (major: `instruction.md` or
-`environment/`; minor: `tests/`; patch: anything else), whether `[task] version` was bumped enough, what to
+(not the zip's file name). The Changes banner then says what kind of change it is (major: `instruction.md`,
+`environment/`, or the `[agent]`/`[environment]` sections of `task.toml`; minor: `tests/`, or `[verifier]`/`artifacts`
+in `task.toml`; patch: anything else, as upstream's CONTRIBUTING.md has it), whether `[task] version` was bumped enough, what to
 redo, and which locked items changed (canary, artifacts, timeouts, expected values). These are warnings only.
 
 **Network.** Every task runs on the public network, as Terminal-Bench does. A task that declares
@@ -131,8 +132,8 @@ three probes, Tier 0's solution-based probes (G13, G16, G22, G23, G24, G28 to G3
 
 | Stage | What it does | Result |
 |---|---|---|
-| **Oracle** | Runs every declared solution through `harbor run -a oracle`, at least 3 times each, appending every run. Shows each run's solution, reward, time and memory against limits, users, tests passed and per-check results. Flags a run whose test count differs and a solution that mixes 1 and 0 (flaky). "Run under CPU load" adds stress runs kept outside the gate. A run whose `ctrf.json` fails upstream's `validate_ctrf.py` (missing, unreadable, unnamed tests, unknown statuses, counts that do not add up) does not count as a pass, so the gate stays closed with the reason shown. | gate |
-| **Nop** | A do-nothing agent must score 0. A Nop run with an unusable `ctrf.json` fails too: a 0 with no valid test report proves nothing. | gate |
+| **Oracle** | Runs every declared solution through `harbor run -a oracle`, at least 3 times each, appending every run. Shows each run's solution, reward, time and memory against limits, users, tests passed and per-check results. Flags a run whose test count differs and a solution that mixes 1 and 0 (flaky). "Run under CPU load" adds stress runs kept outside the gate. A run whose `ctrf.json` fails upstream's `validate_ctrf.py` (missing, unreadable, unnamed tests, unknown statuses, counts that do not add up) does not count as a pass, so the gate stays closed with the reason shown. A run passes only at a reward of exactly 1 (a 1.5 or a 0.99 fails), as upstream's validation requires. | gate |
+| **Nop** | A do-nothing agent must score exactly 0 (any partial credit, e.g. 0.5, fails it, as upstream's validation requires). A Nop run with an unusable `ctrf.json` fails too: a 0 with no valid test report proves nothing. | gate |
 | **Image Contents** | One `docker run --network none` of the built image: files under the agent's folders, pip/dpkg/npm package versions, architecture, OS and glibc, and each base image's platforms. Sufficiency uses it to tell visible files from build-only ones. | advisory |
 | **Verifier Soak** | One stored correct answer (the newest Oracle trial Harbor scored 1) graded 25 to 200 times (100 by default) in fresh grader containers, with no agent or model. Every grade must be 1; any other score means a flaky grader. Separate-verifier tasks only; roughly 30 to 60 minutes for 100 grades. Its own button; Run all checks also runs it, last, with 25. A soak cut off by a backend restart keeps its grades and the next one carries on from them. | advisory |
 | **Fresh Build** | `docker build --no-cache --pull`, then every declared solution once on a copy whose every `RUN` step fetches again. Passes only when every solution scores 1. Catches a dependency that no longer installs. Slow. | advisory |
