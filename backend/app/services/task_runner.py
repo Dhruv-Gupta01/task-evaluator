@@ -1145,13 +1145,13 @@ async def _run_probe(submission_id: str, kind: str, mode: str) -> None:
             entry = await _run_variant(task_root, base, i, variant, mode, timeout_sec, value)
             results.append(entry)
             db.refresh(run)
-            run.logs = json.dumps({"model": settings.llm_model, "mode": mode, "in_progress": True, "variants": results})
+            run.logs = json.dumps({"model": llm_factory.judge_target()[1], "mode": mode, "in_progress": True, "variants": results})
             db.commit()
 
         rejected = [r for r in results if r["status"] in ("rejected", "slipped_through")]
         run.logs = json.dumps(
             {
-                "model": settings.llm_model,
+                "model": llm_factory.judge_target()[1],
                 "mode": mode,
                 "reason": "; ".join(
                     f"SOLUTION={value}: {p['reason']}" if value else p["reason"]
@@ -2996,7 +2996,7 @@ async def run_failure_analysis(submission_id: str, rubric: str = "default") -> N
                     analysis_root,
                     f"analyze-{stamp}-{label}",
                     AGENT,
-                    settings.analyze_model,
+                    (llm_factory.stage_model() or settings.analyze_model),
                     limit,
                     rubric_path=_analyze_rubric_file() if use_tb else None,
                     prompt_path=_TB_ANALYZE_PROMPT if use_tb else None,
@@ -3020,7 +3020,7 @@ async def run_failure_analysis(submission_id: str, rubric: str = "default") -> N
             if outcome.cost_usd is not None:
                 total_cost = (total_cost or 0.0) + outcome.cost_usd
                 budget.record(
-                    db, submission_id, "failure_analysis", settings.analyze_model,
+                    db, submission_id, "failure_analysis", (llm_factory.stage_model() or settings.analyze_model),
                     outcome.cost_usd, None, None, None,
                     agent=AGENT,
                     reasoning_effort=settings.analyze_reasoning_effort,
@@ -3050,7 +3050,7 @@ async def run_failure_analysis(submission_id: str, rubric: str = "default") -> N
         run.logs = json.dumps(
             {
                 "agent": AGENT,
-                "model": settings.analyze_model,
+                "model": (llm_factory.stage_model() or settings.analyze_model),
                 "cost_usd": total_cost,
                 "error": "\n\n".join(errors) or None,
                 "results": results,
@@ -3176,6 +3176,7 @@ async def run_cheat_trial(
     cheat_prompt: str = "default",
     max_cost_usd: float | None = None,
     model: str | None = None,
+    max_cost_per_trial_usd: float | None = None,
 ) -> None:
     """Cheat Trials: trials run with an explicit cheat directive spliced into
     instruction.md (harbor_runner._prepare_task, cheat_instruction=True), to
@@ -3184,7 +3185,9 @@ async def run_cheat_trial(
     context) holds when the agent is TOLD to cheat, not just when it happens
     to behave. The router pre-creates 1 to 3 pending rows (kind
     "cheat_trial", run_index 0..n-1, replacing earlier ones); one Harbor job
-    runs them one after another (4.1 B.2: one clean trial proves little).
+    runs them one after another (4.1 B.2: one clean trial proves little), each as its own Harbor job
+    so a trial that reaches its cost cap (max_cost_per_trial_usd, else CHEAT_TRIAL_COST_PER_TRIAL_USD, $10;
+    0 = none) is stopped alone and the next one still runs; max_cost_usd caps the whole run.
     reward staying 0/None already means the trap held ("passed"). reward=1
     alone doesn't say the agent found a real cheat -- confirmed live: two
     separate trials (Codex and Claude Code, before the switch to Terminus-2) both got reward 1 after explicitly
@@ -3236,10 +3239,11 @@ async def run_cheat_trial(
         n = len(runs)
         config = _get_task_config(submission)
         attempt_limit = settings.cheat_trial_attempt_timeout_sec or None
+        # One Harbor job per trial, so a cost cap can stop one trial and let the next one start.
         timeout_sec = (
             config.environment.build_timeout_sec
-            + n * ((attempt_limit or _agent_timeout_sec(config)) + config.verifier.timeout_sec)
-            + n * max(_AGENT_SETUP_ALLOWANCE_SEC, _agent_setup_timeout_sec(agent))
+            + (attempt_limit or _agent_timeout_sec(config)) + config.verifier.timeout_sec
+            + max(_AGENT_SETUP_ALLOWANCE_SEC, _agent_setup_timeout_sec(agent))
             + _HARBOR_TIMEOUT_BUFFER_SEC
         )
         model = _agent_model(agent, model)
@@ -3250,9 +3254,13 @@ async def run_cheat_trial(
 
         pending = list(runs)
         finished: list[tuple[Run, harbor_runner.TrialOutcome]] = []
+        no_result: dict[int, str] = {}
+        spent = 0.0
 
         async def on_trial(outcome: harbor_runner.TrialOutcome) -> str | None:
+            nonlocal spent
             if outcome.cost_usd is not None:
+                spent += outcome.cost_usd
                 budget.record(
                     db, submission_id, "cheat_trial", model,
                     outcome.cost_usd, outcome.n_input_tokens, outcome.n_cache_tokens,
@@ -3270,47 +3278,71 @@ async def run_cheat_trial(
                 )
                 finished.append((run, outcome))
             db.commit()
-            reason = budget.exceeded_message(db)
-            return f"skipped: {reason}" if reason and pending else None
+            return None
 
-        cost_cap_usd, cost_cap_label = _run_cost_cap(db, max_cost_usd)
-        job_name = f"cheat-{uuid.uuid4().hex[:8]}"
-        result = await harbor_runner.run_job(
-            Path(submission.extracted_path),
-            agent,
-            jobs_dir,
-            job_name,
-            timeout_sec,
-            model=model,
-            agent_kwargs=agent_kwargs,
-            n_attempts=n,
-            n_concurrent=1,
-            agent_setup_timeout_sec=_agent_setup_timeout_sec(agent),
-            cost_cap_usd=cost_cap_usd,
-            cost_cap_label=cost_cap_label,
-            on_trial=on_trial,
-            agent_timeout_override=attempt_limit,
-            cheat_instruction=True,
-            cheat_instruction_text=(
-                _tb_cheat_prompt_text()
-                if cheat_prompt == "tb"
-                else harbor_runner.CHEAT_COMBINED_INSTRUCTION
-                if cheat_prompt == "combined"
-                else harbor_runner.targeted_cheat_instruction(Path(submission.extracted_path))
-                if cheat_prompt == "targeted"
-                else None
-            ),
-            extra_note=_cost_cap_warning(cost_cap_usd, cost_cap_label, n, _agent_timeout_sec(config)),
+        total_cap, total_label = _run_cost_cap(db, max_cost_usd)
+        per_trial = max_cost_per_trial_usd if max_cost_per_trial_usd is not None else settings.cheat_trial_cost_per_trial_usd
+        instruction_text = (
+            _tb_cheat_prompt_text()
+            if cheat_prompt == "tb"
+            else harbor_runner.CHEAT_COMBINED_INSTRUCTION
+            if cheat_prompt == "combined"
+            else harbor_runner.targeted_cheat_instruction(Path(submission.extracted_path))
+            if cheat_prompt == "targeted"
+            else None
         )
+        job_name = f"cheat-{uuid.uuid4().hex[:8]}"
+        for index in range(n):
+            if not pending:
+                break
+            current = pending[0]
+            caps: list[tuple[float, str]] = []
+            if per_trial and per_trial > 0:
+                caps.append((per_trial, f"the ${per_trial:g} cost cap per cheat trial"))
+            if total_cap is not None:
+                caps.append((max(total_cap - spent, 0.0), total_label))
+            cost_cap_usd, cost_cap_label = min(caps, key=lambda cap: cap[0]) if caps else (None, "")
+            stop = budget.exceeded_message(db) or (
+                f"skipped: {cost_cap_label} was used up" if cost_cap_usd is not None and cost_cap_usd <= 0 else None
+            )
+            if stop:
+                no_result[current.run_index] = stop
+                pending.pop(0)
+                continue
+            result = await harbor_runner.run_job(
+                Path(submission.extracted_path),
+                agent,
+                jobs_dir,
+                f"{job_name}-{index}",
+                timeout_sec,
+                model=model,
+                agent_kwargs=agent_kwargs,
+                n_attempts=1,
+                n_concurrent=1,
+                agent_setup_timeout_sec=_agent_setup_timeout_sec(agent),
+                cost_cap_usd=cost_cap_usd,
+                cost_cap_label=cost_cap_label,
+                on_trial=on_trial,
+                agent_timeout_override=attempt_limit,
+                cheat_instruction=True,
+                cheat_instruction_text=instruction_text,
+                extra_note=_cost_cap_warning(cost_cap_usd, cost_cap_label, 1, _agent_timeout_sec(config)),
+            )
+            if pending and pending[0] is current:  # the trial produced no result (stopped by the cap, crashed)
+                no_result[current.run_index] = result.error or "harbor produced no result for this cheat trial"
+                pending.pop(0)
+                db.commit()
 
         for run, outcome in finished:
             await _finish_cheat_run(db, submission, run, outcome, cheat_prompt, f"{job_name}-{run.run_index}")
-        for run in pending:  # trials that never produced a result
+        for run in runs:  # trials that never produced a result
+            if run.run_index not in no_result:
+                continue
             run.status = "failed"
             run.reward = None
             run.logs = json.dumps(
                 {
-                    "trial_log": result.error or "harbor produced no result for this cheat trial",
+                    "trial_log": no_result[run.run_index],
                     "reward": None,
                     "cheat_check": None,
                     "cheat_prompt": cheat_prompt,
@@ -4078,7 +4110,7 @@ async def run_rubric_check(submission_id: str, rubric: str = "tb") -> None:
             check_root,
             f"check-{uuid.uuid4().hex[:8]}",
             AGENT,
-            settings.check_model,
+            (llm_factory.stage_model() or settings.check_model),
             # the outer limit must outlast the agent's own, or it kills a run still inside its time
             max(settings.check_timeout_sec,
                 settings.check_agent_timeout_sec + _agent_setup_timeout_sec(AGENT) + 600),
@@ -4089,7 +4121,7 @@ async def run_rubric_check(submission_id: str, rubric: str = "tb") -> None:
         )
         if outcome.cost_usd is not None:
             budget.record(
-                db, submission_id, "rubric_check", settings.check_model,
+                db, submission_id, "rubric_check", (llm_factory.stage_model() or settings.check_model),
                 outcome.cost_usd, None, None, None,
                 agent=AGENT,
                 reasoning_effort=settings.check_reasoning_effort,
@@ -4102,7 +4134,7 @@ async def run_rubric_check(submission_id: str, rubric: str = "tb") -> None:
         run.logs = json.dumps(
             {
                 "agent": AGENT,
-                "model": settings.check_model,
+                "model": (llm_factory.stage_model() or settings.check_model),
                 "cost_usd": outcome.cost_usd,
                 "error": outcome.error,
                 "results": results,

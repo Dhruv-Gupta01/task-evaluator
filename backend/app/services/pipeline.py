@@ -105,6 +105,25 @@ DEFAULT_OPTIONS: dict = {
     "agent_trials_n": 5,
     "agent_time_limit_min": 30,
     "agent_max_cost_usd": 10.0,
+    "models": {},  # stage key -> provider/name picked on the Run checks panel; missing = the .env default
+}
+
+# The stages that call a model, and what kind of model each takes: "judge" calls the provider's API directly
+# (anthropic, openai, gemini, groq, fireworks), "evaluator" is Terminus-2 inside `harbor check`/`analyze` and
+# "agent" a Terminus-2 agent (both any LiteLLM provider/name).
+MODEL_STAGES: dict[str, str] = {
+    "rubric_check": "evaluator",
+    "sufficiency": "judge",
+    "edge_cases": "judge",
+    "variant_probe": "judge",
+    "weak_probe": "judge",
+    "tier1": "agent",
+    "cheat_trial": "agent",
+    "tier2": "agent",
+    "agent_trials": "agent",
+    "failure_analysis": "evaluator",
+    "agent_rubric": "judge",
+    "review_report": "judge",
 }
 
 

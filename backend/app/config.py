@@ -203,6 +203,9 @@ class Settings(BaseSettings):
     cheat_trial_attempt_timeout_sec: int = 1800
     # The Cheat Trial's model when the run names none (empty = the Agent Trials model).
     cheat_trial_model: str = "openrouter/z-ai/glm-5.3"
+    # Cost cap for each Cheat Trial trial (each runs as its own Harbor job, so only that trial stops and the next
+    # one still runs). The run's own "Cost cap per trial" box replaces it; 0 = no cap.
+    cheat_trial_cost_per_trial_usd: float = 10.0
     # Spending cap for all priced LLM use (agent trials and OpenAI judge
     # calls) per calendar month (UTC); 0 disables it.
     llm_budget_usd: float = 50.0

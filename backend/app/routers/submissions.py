@@ -14,6 +14,7 @@ from app.db import get_db
 from app.models import LlmSpend, Run, Submission
 from app.schemas import SubmissionListItem, SubmissionSchema, UploadResponse
 from app.services import ai_audit, ai_judge, budget, cost_tables, evidence_package, generators, live_logs, redaction, grader_isolation, pipeline, second_opinion, solution_variants, submission_diff, submission_service, task_runner, verifier_soak, versioning, versions
+from app.services.llm import factory as llm_factory
 from app.services.llm import pricing as llm_pricing
 from app.workers import task_queue
 
@@ -229,7 +230,7 @@ async def trigger_agent_trials(
 
 @router.post("/submissions/{submission_id}/sufficiency", status_code=202)
 async def trigger_sufficiency(
-    submission_id: str, runs: int = 1, db: Session = Depends(get_db)
+    submission_id: str, runs: int = 1, db: Session = Depends(get_db), model: str | None = None
 ) -> dict[str, str]:
     """`runs` (1 to 3) independent judge calls; the majority decides and
     disagreement is reported. Cost grows with the number of runs."""
@@ -255,7 +256,9 @@ async def trigger_sufficiency(
     db.commit()
 
     await task_queue.submit(
-        f"{submission_id}:sufficiency", task_runner.run_sufficiency_check(submission_id, runs)
+        f"{submission_id}:sufficiency", llm_factory.with_stage_model(
+            task_runner.run_sufficiency_check(submission_id, runs), _stage_model(model, judge=True)
+        )
     )
     return {"status": "started"}
 
@@ -400,7 +403,7 @@ _REVIEW_REPORT_TERMINAL = {"passed", "failed"}
 
 
 @router.post("/submissions/{submission_id}/review-report", status_code=202)
-async def trigger_review_report(submission_id: str, db: Session = Depends(get_db)) -> dict[str, str]:
+async def trigger_review_report(submission_id: str, db: Session = Depends(get_db), model: str | None = None) -> dict[str, str]:
     _raise_if_over_budget(db, budget.judge_exceeded_message(db))
     submission = db.get(Submission, submission_id)
     if submission is None:
@@ -438,7 +441,7 @@ async def trigger_review_report(submission_id: str, db: Session = Depends(get_db
     db.commit()
 
     await task_queue.submit(
-        f"{submission_id}:review_report", task_runner.run_review_report(submission_id)
+        f"{submission_id}:review_report", llm_factory.with_stage_model(task_runner.run_review_report(submission_id), _stage_model(model, judge=True))
     )
     return {"status": "started"}
 
@@ -453,6 +456,17 @@ def get_agent_models() -> dict[str, str]:
 def get_agent_model_choices() -> dict[str, list[str]]:
     """The models the UI offers for one run (keyed by the only agent, terminus-2): the .env model first."""
     return task_runner.model_choices()
+
+
+def _stage_model(model: str | None, judge: bool) -> str | None:
+    """A model picked for one judge or evaluator run, checked: judges need a provider the factory has a client
+    for; Harbor evaluators take any LiteLLM provider/name."""
+    if not model:
+        return None
+    error = llm_factory.judge_model_error(model) if judge else task_runner.valid_model_override(task_runner.AGENT, model)
+    if error:
+        raise HTTPException(status_code=400, detail=error)
+    return model
 
 
 @router.get("/budget")
@@ -582,7 +596,7 @@ async def trigger_web_copy(submission_id: str, db: Session = Depends(get_db)) ->
 
 @router.post("/submissions/{submission_id}/failure-analysis", status_code=202)
 async def trigger_failure_analysis(
-    submission_id: str, rubric: str = "tb", db: Session = Depends(get_db)
+    submission_id: str, rubric: str = "tb", db: Session = Depends(get_db), model: str | None = None
 ) -> dict[str, str]:
     """`harbor analyze` on the finished agent trials. Advisory, like the other
     LLM stages; it costs a little (a cheap model) and counts toward the
@@ -610,7 +624,9 @@ async def trigger_failure_analysis(
     db.commit()
 
     await task_queue.submit(
-        f"{submission_id}:failure_analysis", task_runner.run_failure_analysis(submission_id, rubric)
+        f"{submission_id}:failure_analysis", llm_factory.with_stage_model(
+            task_runner.run_failure_analysis(submission_id, rubric), _stage_model(model, judge=False)
+        )
     )
     return {"status": "started"}
 
@@ -624,13 +640,15 @@ async def trigger_cheat_trial(
     n: int = 1,
     max_cost_usd: float | None = None,
     model: str | None = None,
+    max_cost_per_trial_usd: float | None = None,
     db: Session = Depends(get_db),
 ) -> dict[str, str]:
     """n (1 to 3) trials, one after another, with an explicit directive to
     cheat spliced into the instruction, to confirm the anti-cheat design holds
     when the agent is told to cheat, not just when it happens to behave. They
     replace earlier cheat trials. max_cost_usd caps the whole run instead of
-    AGENT_RUN_BUDGET_USD (the monthly budget still applies). The agent is always
+    AGENT_RUN_BUDGET_USD (the monthly budget still applies); max_cost_per_trial_usd caps each trial
+    (default CHEAT_TRIAL_COST_PER_TRIAL_USD, $10; 0 = none), stopping only that trial. The agent is always
     terminus-2. reasoning_effort overrides AGENT_REASONING_EFFORT for this trial only,
     same as agent-trials -- otherwise this trial silently inherits whatever
     that setting happens to be, which is easy to leave stale/low without
@@ -662,6 +680,8 @@ async def trigger_cheat_trial(
         raise HTTPException(status_code=400, detail="n must be 1, 2 or 3")
     if max_cost_usd is not None and not 0 < max_cost_usd <= 10_000:
         raise HTTPException(status_code=400, detail="max_cost_usd must be between 0 and 10000")
+    if max_cost_per_trial_usd is not None and not 0 <= max_cost_per_trial_usd <= 10_000:
+        raise HTTPException(status_code=400, detail="max_cost_per_trial_usd must be between 0 and 10000")
     _raise_if_over_budget(db, budget.exceeded_message(db))
     _require_built_submission(submission_id, db)
     _require_oracle_passed(submission_id, db)
@@ -675,7 +695,7 @@ async def trigger_cheat_trial(
     await task_queue.submit(
         f"{submission_id}:cheat_trial",
         task_runner.run_cheat_trial(
-            submission_id, agent, reasoning_effort, cheat_prompt, max_cost_usd, model
+            submission_id, agent, reasoning_effort, cheat_prompt, max_cost_usd, model, max_cost_per_trial_usd
         ),
     )
     return {"status": "started"}
@@ -683,7 +703,7 @@ async def trigger_cheat_trial(
 
 @router.post("/submissions/{submission_id}/rubric-check", status_code=202)
 async def trigger_rubric_check(
-    submission_id: str, rubric: str = "tb", db: Session = Depends(get_db)
+    submission_id: str, rubric: str = "tb", db: Session = Depends(get_db), model: str | None = None
 ) -> dict[str, str]:
     """`harbor check`: an evaluator agent scores the whole task against a
     rubric. Advisory. Runs terminus-2 on CHECK_MODEL, so that model's provider
@@ -706,13 +726,15 @@ async def trigger_rubric_check(
     db.commit()
 
     await task_queue.submit(
-        f"{submission_id}:rubric_check", task_runner.run_rubric_check(submission_id, rubric)
+        f"{submission_id}:rubric_check", llm_factory.with_stage_model(
+            task_runner.run_rubric_check(submission_id, rubric), _stage_model(model, judge=False)
+        )
     )
     return {"status": "started"}
 
 
 @router.post("/submissions/{submission_id}/variant-probe", status_code=202)
-async def trigger_variant_probe(submission_id: str, db: Session = Depends(get_db)) -> dict[str, str]:
+async def trigger_variant_probe(submission_id: str, db: Session = Depends(get_db), model: str | None = None) -> dict[str, str]:
     """Advisory. For each declared Oracle solution a model proposes up to 4 forms
     of its answer that the instruction allows; each runs through the real verifier
     as an Oracle trial with that SOLUTION on a temporary copy of the task
@@ -731,13 +753,14 @@ async def trigger_variant_probe(submission_id: str, db: Session = Depends(get_db
     db.commit()
 
     await task_queue.submit(
-        f"{submission_id}:variant_probe", task_runner.run_variant_probe(submission_id)
+        f"{submission_id}:variant_probe",
+        llm_factory.with_stage_model(task_runner.run_variant_probe(submission_id), _stage_model(model, judge=True))
     )
     return {"status": "started"}
 
 
 @router.post("/submissions/{submission_id}/weak-probe", status_code=202)
-async def trigger_weak_probe(submission_id: str, db: Session = Depends(get_db)) -> dict[str, str]:
+async def trigger_weak_probe(submission_id: str, db: Session = Depends(get_db), model: str | None = None) -> dict[str, str]:
     """Advisory. Up to 4 deliberately broken versions of each declared Oracle
     solution run through the real verifier (one Oracle trial each, sequentially); each
     must score 0. One that scores 1 means the grader is weaker than the
@@ -751,13 +774,17 @@ async def trigger_weak_probe(submission_id: str, db: Session = Depends(get_db)) 
         db.add(run)
     run.status = "pending"
     db.commit()
-    await task_queue.submit(f"{submission_id}:weak_probe", task_runner.run_weak_probe(submission_id))
+    await task_queue.submit(
+        f"{submission_id}:weak_probe",
+        llm_factory.with_stage_model(task_runner.run_weak_probe(submission_id), _stage_model(model, judge=True)),
+    )
     return {"status": "started"}
 
 
 @router.post("/submissions/{submission_id}/edge-cases", status_code=202)
 async def trigger_edge_cases(
-    submission_id: str, probe: bool = False, probe_covered: bool = False, db: Session = Depends(get_db)
+    submission_id: str, probe: bool = False, probe_covered: bool = False, db: Session = Depends(get_db),
+    model: str | None = None
 ) -> dict[str, str]:
     """Advisory. One judge call lists the edge cases an expert would handle
     (from the instruction alone), a second checks each against the tests.
@@ -783,7 +810,9 @@ async def trigger_edge_cases(
         db.add(run)
     run.status = "pending"
     db.commit()
-    await task_queue.submit(f"{submission_id}:edge_cases", task_runner.run_edge_case_check(submission_id, probe, probe_covered))
+    await task_queue.submit(f"{submission_id}:edge_cases", llm_factory.with_stage_model(
+        task_runner.run_edge_case_check(submission_id, probe, probe_covered), _stage_model(model, judge=True)
+    ))
     return {"status": "started"}
 
 
@@ -1017,7 +1046,7 @@ def list_idea_reviews(limit: int = 10) -> list[dict]:
 
 
 @router.post("/submissions/{submission_id}/agent-rubric")
-async def agent_rubric(submission_id: str, db: Session = Depends(get_db)) -> dict:
+async def agent_rubric(submission_id: str, db: Session = Depends(get_db), model: str | None = None) -> dict:
     """Rubric items about how the agents worked, each backed by a quote checked word for word against the trial
     it names (services/generators.py). Reads every agent trial's full transcript; needs agent trials. One
     judge-model call, counted in the budget. Run kind "agent_rubric"; a person reviews it."""
@@ -1035,7 +1064,9 @@ async def agent_rubric(submission_id: str, db: Session = Depends(get_db)) -> dic
         db.add(run)
     run.started_at = datetime.now(UTC)
     try:
-        with task_runner._track_llm_spend(db, submission_id, "agent_rubric"):
+        with task_runner._track_llm_spend(db, submission_id, "agent_rubric"), llm_factory.use_stage_model(
+            _stage_model(model, judge=True)
+        ):
             result = await generators.agent_rubric(instruction, trajectories)
     except Exception as exc:  # noqa: BLE001 - e.g. the transcripts do not fit the model's context
         result = {"items": [], "dropped": [], "trials": sorted(trajectories), "error": f"{type(exc).__name__}: {exc}"[:2000]}

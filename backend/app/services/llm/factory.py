@@ -1,3 +1,6 @@
+from contextlib import contextmanager
+from contextvars import ContextVar
+
 from app.config import get_settings
 from app.services.llm.base import LLMClient
 from app.services.llm.rate_limiter import DailyQuota, TokenBucket
@@ -7,9 +10,57 @@ FIREWORKS_BASE_URL = "https://api.fireworks.ai/inference/v1"
 DEFAULT_MAX_CALLS_PER_DAY = 1000
 
 
+# A model picked for one stage run (the Run checks panel or a stage's `model` parameter), as provider/name. It
+# replaces LLM_PROVIDER/LLM_MODEL for the judge calls of that run, and CHECK_MODEL/ANALYZE_MODEL for the Harbor
+# evaluators, without touching any other run: a ContextVar is private to the task that set it.
+_STAGE_MODEL: ContextVar[str | None] = ContextVar("stage_model", default=None)
+JUDGE_PROVIDERS = ("anthropic", "openai", "gemini", "groq", "fireworks")
+
+
+def stage_model() -> str | None:
+    """The model picked for the stage running in this task, or None (use the .env settings)."""
+    return _STAGE_MODEL.get()
+
+
+def judge_model_error(model: str) -> str | None:
+    """Why `model` cannot be a judge model, or None. Judges call the provider's API directly, so only the
+    providers the factory has a client for are accepted."""
+    provider, _, name = model.partition("/")
+    if not name or provider not in JUDGE_PROVIDERS:
+        return f"a judge model must look like provider/name with provider one of {', '.join(JUDGE_PROVIDERS)}"
+    return None
+
+
+@contextmanager
+def use_stage_model(model: str | None):
+    """Run the block with `model` as the stage's model (None changes nothing)."""
+    token = _STAGE_MODEL.set(model) if model else None
+    try:
+        yield
+    finally:
+        if token is not None:
+            _STAGE_MODEL.reset(token)
+
+
+async def with_stage_model(coro, model: str | None):
+    """Await `coro` with `model` as its stage model, for a coroutine handed to the task queue."""
+    with use_stage_model(model):
+        return await coro
+
+
+def judge_target() -> tuple[str, str]:
+    """(provider, model) the judge calls of this task use."""
+    settings = get_settings()
+    picked = stage_model()
+    if picked and judge_model_error(picked) is None:
+        provider, _, name = picked.partition("/")
+        return provider, name
+    return settings.llm_provider, settings.llm_model
+
+
 def get_llm_client() -> LLMClient:
     settings = get_settings()
-    provider = settings.llm_provider
+    provider, llm_model = judge_target()
     rate_limiter = TokenBucket(rpm=settings.llm_rpm, tpm=settings.llm_tpm)
 
     if provider == "anthropic":
@@ -18,7 +69,7 @@ def get_llm_client() -> LLMClient:
         if not settings.anthropic_api_key:
             raise ValueError("ANTHROPIC_API_KEY not set")
         return AnthropicClient(
-            model=settings.llm_model,
+            model=llm_model,
             api_key=settings.anthropic_api_key,
             rate_limiter=rate_limiter,
             reasoning_effort=settings.llm_reasoning_effort or None,
@@ -31,7 +82,7 @@ def get_llm_client() -> LLMClient:
         if not settings.openai_api_key:
             raise ValueError("OPENAI_API_KEY not set")
         return OpenAIClient(
-            model=settings.llm_model,
+            model=llm_model,
             api_key=settings.openai_api_key,
             rate_limiter=rate_limiter,
             reasoning_effort=settings.llm_reasoning_effort or None,
@@ -44,7 +95,7 @@ def get_llm_client() -> LLMClient:
         if not settings.groq_api_key:
             raise ValueError("GROQ_API_KEY not set")
         return OpenAIClient(
-            model=settings.llm_model,
+            model=llm_model,
             api_key=settings.groq_api_key,
             rate_limiter=rate_limiter,
             base_url=GROQ_BASE_URL,
@@ -56,7 +107,7 @@ def get_llm_client() -> LLMClient:
         if not settings.fireworks_api_key:
             raise ValueError("FIREWORKS_API_KEY not set")
         return OpenAIClient(
-            model=settings.llm_model,
+            model=llm_model,
             api_key=settings.fireworks_api_key,
             rate_limiter=rate_limiter,
             base_url=FIREWORKS_BASE_URL,
@@ -70,7 +121,7 @@ def get_llm_client() -> LLMClient:
         if not settings.gemini_api_key:
             raise ValueError("GEMINI_API_KEY not set")
         return GeminiClient(
-            model=settings.llm_model, api_key=settings.gemini_api_key, rate_limiter=rate_limiter
+            model=llm_model, api_key=settings.gemini_api_key, rate_limiter=rate_limiter
         )
 
     raise ValueError(f"unknown LLM provider: {provider}")

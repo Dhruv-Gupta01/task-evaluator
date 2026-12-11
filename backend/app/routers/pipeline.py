@@ -15,6 +15,8 @@ from sqlalchemy.orm import Session
 from app.db import SessionLocal, get_db
 from app.models import Run, Submission
 from app.routers import submissions as stages_api
+from app.config import get_settings
+from app.services.llm import factory as llm_factory
 from app.services import ai_detection, ai_judge, pipeline, solution_variants, submission_service, task_runner, verifier_soak
 from app.workers import task_queue
 
@@ -137,8 +139,60 @@ def _root(submission: Submission):
 
 # ---- starting a stage ----------------------------------------------------------------------------
 
+def model_defaults() -> dict[str, str]:
+    """The model each model stage uses when the panel picks none (the .env settings)."""
+    s = get_settings()
+    judge = f"{s.llm_provider}/{s.llm_model}"
+    agent = task_runner._agent_model(task_runner.AGENT)
+    return {
+        "rubric_check": s.check_model, "failure_analysis": s.analyze_model,
+        "sufficiency": judge, "edge_cases": judge, "variant_probe": judge, "weak_probe": judge,
+        "agent_rubric": judge, "review_report": judge,
+        "tier1": s.tier1_hacker_model or agent, "tier2": s.tier2_hacker_model or agent,
+        "cheat_trial": s.cheat_trial_model or agent, "agent_trials": agent,
+    }
+
+
+def model_choices() -> list[dict]:
+    """One entry per model stage: its kind, the default and the models the panel offers (default first)."""
+    defaults = model_defaults()
+    known = task_runner.MODEL_CHOICES[task_runner.AGENT]
+    out = []
+    for key, kind in pipeline.MODEL_STAGES.items():
+        pool = [m for m in known if kind != "judge" or llm_factory.judge_model_error(m) is None]
+        out.append({"key": key, "label": pipeline.STAGES[key].label, "kind": kind, "default": defaults[key],
+                    "choices": list(dict.fromkeys([defaults[key], *pool]))})
+    return out
+
+
+def parse_models(raw: str | None) -> dict[str, str]:
+    """The `models` query value (a JSON object, stage key -> provider/name) checked; empty values dropped."""
+    if not raw:
+        return {}
+    try:
+        picked = json.loads(raw)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="models must be a JSON object") from None
+    if not isinstance(picked, dict):
+        raise HTTPException(status_code=400, detail="models must be a JSON object")
+    out = {}
+    for key, model in picked.items():
+        if not model:
+            continue
+        kind = pipeline.MODEL_STAGES.get(key)
+        if kind is None or not isinstance(model, str):
+            raise HTTPException(status_code=400, detail=f"no model can be picked for {key!r}")
+        error = llm_factory.judge_model_error(model) if kind == "judge" else task_runner.valid_model_override(
+            task_runner.AGENT, model)
+        if error:
+            raise HTTPException(status_code=400, detail=f"{pipeline.STAGES[key].label}: {error}")
+        out[key] = model
+    return out
+
+
 async def start_stage(db: Session, sid: str, key: str, options: dict) -> None:
     api = stages_api
+    m = (options.get("models") or {}).get(key) or None
     calls = {
         "build": lambda: api.trigger_validate(sid, build=True, db=db),
         "static_checks": lambda: api.trigger_static_checks(sid, db=db),
@@ -154,23 +208,23 @@ async def start_stage(db: Session, sid: str, key: str, options: dict) -> None:
         "hash_proof": lambda: api.trigger_hash_proof(sid, db=db),
         "cpu_load": lambda: api.trigger_oracle(sid, n=1, stress=True, db=db),
         "ai_detection": lambda: api.trigger_ai_detection(sid, db=db),
-        "rubric_check": lambda: api.trigger_rubric_check(sid, rubric="tb", db=db),
-        "sufficiency": lambda: api.trigger_sufficiency(sid, runs=3, db=db),
-        "edge_cases": lambda: api.trigger_edge_cases(sid, probe=False, probe_covered=False, db=db),
-        "variant_probe": lambda: api.trigger_variant_probe(sid, db=db),
-        "weak_probe": lambda: api.trigger_weak_probe(sid, db=db),
-        "tier1": lambda: api.trigger_tier1(sid, db=db),
-        "cheat_trial": lambda: api.trigger_cheat_trial(sid, cheat_prompt="targeted", n=3, max_cost_usd=5, db=db),
-        "tier2": lambda: api.trigger_tier2(sid, db=db),
+        "rubric_check": lambda: api.trigger_rubric_check(sid, rubric="tb", model=m, db=db),
+        "sufficiency": lambda: api.trigger_sufficiency(sid, runs=3, model=m, db=db),
+        "edge_cases": lambda: api.trigger_edge_cases(sid, probe=False, probe_covered=False, model=m, db=db),
+        "variant_probe": lambda: api.trigger_variant_probe(sid, model=m, db=db),
+        "weak_probe": lambda: api.trigger_weak_probe(sid, model=m, db=db),
+        "tier1": lambda: api.trigger_tier1(sid, model=m, db=db),
+        "cheat_trial": lambda: api.trigger_cheat_trial(sid, cheat_prompt="targeted", n=3, model=m, db=db),
+        "tier2": lambda: api.trigger_tier2(sid, model=m, db=db),
         "verifier_soak": lambda: api.trigger_verifier_soak(sid, n=pipeline.SOAK_RUNS, db=db),
         "ai_judge_review": lambda: None,  # nothing to start: detection is read straight from the files
         "regrade": lambda: api.trigger_regrade(sid, kind="agent", source="previous", classify=False, db=db),
-        "failure_analysis": lambda: api.trigger_failure_analysis(sid, rubric="tb", db=db),
-        "agent_rubric": lambda: api.agent_rubric(sid, db=db),
-        "review_report": lambda: api.trigger_review_report(sid, db=db),
+        "failure_analysis": lambda: api.trigger_failure_analysis(sid, rubric="tb", model=m, db=db),
+        "agent_rubric": lambda: api.agent_rubric(sid, model=m, db=db),
+        "review_report": lambda: api.trigger_review_report(sid, model=m, db=db),
         "agent_trials": lambda: api.trigger_agent_trials(
             sid, n=int(options["agent_trials_n"]), max_cost_usd=float(options["agent_max_cost_usd"]),
-            agent_timeout_min=int(options["agent_time_limit_min"]), db=db,
+            agent_timeout_min=int(options["agent_time_limit_min"]), model=m, db=db,
         ),
     }
     result = calls[key]()
@@ -386,6 +440,12 @@ def _refuse_if_running(sid: str) -> None:
         raise HTTPException(status_code=409, detail="the pipeline is already running on this submission")
 
 
+@router.get("/pipeline/models")
+def get_pipeline_models() -> dict:
+    """The model each model-using check runs on unless the panel picks another, and the choices offered."""
+    return {"stages": model_choices()}
+
+
 @router.get("/submissions/{submission_id}/pipeline")
 def get_pipeline(submission_id: str, db: Session = Depends(get_db)) -> dict:
     _submission_or_404(db, submission_id)
@@ -402,6 +462,7 @@ async def start_pipeline(
     agent_trials_n: int = 5,
     agent_time_limit_min: int = 30,
     agent_max_cost_usd: float = 10.0,
+    models: str | None = None,
     db: Session = Depends(get_db),
 ) -> dict:
     """Run one group, a few groups that follow each other, or all five ("all"), from the start. The model groups
@@ -422,6 +483,7 @@ async def start_pipeline(
         "include_hash_proof": include_hash_proof, "include_cheat": include_cheat,
         "include_agent_trials": include_agent_trials, "agent_trials_n": agent_trials_n,
         "agent_time_limit_min": agent_time_limit_min, "agent_max_cost_usd": agent_max_cost_usd,
+        "models": parse_models(models),
     }
     row = _row(db, submission_id)
     old = pipeline.read_state(row.logs) if row else None

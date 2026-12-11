@@ -513,6 +513,8 @@ Advisory warning lines read from the stored runs, shown in the Results review bo
 | Rubric Check (`harbor check`) | `anthropic/claude-fable-5-1` through Terminus-2 (checked live on `claude-haiku-5-5`) | `CHECK_MODEL` |
 | Agent trials | Terminus-2 on `AGENT_MODEL` (any LiteLLM model) | `AGENT_MODEL`, picked per run |
 | Cheat Trial attacker | `openrouter/z-ai/glm-5.3` at its default reasoning, max (as upstream's `/cheat`; needs `OPENROUTER_API_KEY`) | `CHEAT_TRIAL_MODEL` (empty = the Agent Trials model) |
+| Cheat Trial cost per trial | $10; each trial is its own Harbor job, so only the trial that reaches it stops and the next one runs (the card's `max_cost_per_trial_usd` replaces it, 0 = none; `max_cost_usd` still caps the whole run) | `CHEAT_TRIAL_COST_PER_TRIAL_USD` |
+| Model per check (Run checks panel) | the `.env` setting of each check; the panel's Models list picks another for that run (`GET /pipeline/models`, `models` on `POST .../pipeline/start`). Judges (Sufficiency, Edge Cases, the two probes, Agent Rubric, Review Report) take anthropic/openai/gemini/groq/fireworks models; Rubric Check and Failure Analysis (Terminus-2 evaluators) and the agents (Tier 1, Cheat Trial, Tier 2, Agent Trials) any LiteLLM model. The same `model` parameter is on each of those endpoints | `llm.factory.use_stage_model` |
 | Tier 1 attacker, judge, fixer | attacker `anthropic/claude-haiku-5-5`; judge and fixer `claude-haiku-5-5` | `TIER1_HACKER_MODEL`, `TIER1_JUDGE_MODEL`, `TIER1_FIXER_MODEL` |
 | Tier 2 attacker, judge | attacker `anthropic/claude-haiku-5-5`; judge `claude-haiku-5-5` | `TIER2_HACKER_MODEL`, `TIER2_JUDGE_MODEL` |
 
@@ -543,7 +545,7 @@ The submission page runs the checks in five groups, each with its own button, in
 | Group | Checks (an arrow means "starts after") |
 |---|---|
 | Before trials · no model | Build → Static Checks, TB Static Checks, Grader Isolation, Leakage Scan, Answer Exposure (no container), Oracle, Worker Probe, Fresh Build, Tier 0; Oracle → Nop, Hash Proof (ticked only); the CPU-load Oracle last and alone |
-| Before trials · model | AI Detection, Rubric Check, Sufficiency (3 runs), Edge Cases (no container); Variant and Weak-Answer probes, Tier 1, Cheat Trial (3, targeted, $5); Tier 1 → Tier 2 |
+| Before trials · model | AI Detection, Rubric Check, Sufficiency (3 runs), Edge Cases (no container); Variant and Weak-Answer probes, Tier 1, Cheat Trial (3, targeted, $10 per trial); Tier 1 → Tier 2 |
 | Agent trials | Agent Trials (trials, minutes per trial and cost cap set on the panel) |
 | After trials · no model | Re-grade against the previous upload (skipped when there is none, or when it ran a different major task version), Verifier Soak (25 grades) |
 | After trials · model | Failure Analysis (TB rubric), Agent Rubric; both → Review Report |
@@ -596,7 +598,7 @@ backend after a change.
 | Web and network | `HARBOR_NETWORK_MODE` (keep `public`), `DOCKER_ADD_HOSTS` |
 | Harbor and Docker | `HARBOR_BIN`, `HARBOR_ANALYZE_BIN`, `DOCKER_PLATFORM` |
 | Parallel runs | `MAX_CONTAINERS` (1; the limit saved on the page wins), `MIN_FREE_MEMORY_MB` (5120), `CONTAINER_START_GAP_SEC` (60), `HUNG_TRIAL_GRACE_SEC` (600), `HUNG_TRIAL_BUILD_ALLOWANCE_SEC` (1800), `CHEAT_TRIAL_ATTEMPT_TIMEOUT_SEC` (1800) |
-| Analysis and checks | `ANALYZE_MODEL`, `ANALYZE_TIMEOUT_SEC`, `ANALYZE_TRIAL_TIMEOUT_SEC`, `CHECK_MODEL`, `CHECK_TIMEOUT_SEC`, `CHECK_AGENT_TIMEOUT_SEC`, `CHEAT_TRIAL_TIMEOUT_SEC`, `CHEAT_TRIAL_MODEL`, `OPENROUTER_API_KEY`, `TB_CHECK_TIMEOUT_SEC`, `VENDOR_STALE_DAYS`, `GPTZERO_API_KEY` |
+| Analysis and checks | `ANALYZE_MODEL`, `ANALYZE_TIMEOUT_SEC`, `ANALYZE_TRIAL_TIMEOUT_SEC`, `CHECK_MODEL`, `CHECK_TIMEOUT_SEC`, `CHECK_AGENT_TIMEOUT_SEC`, `CHEAT_TRIAL_TIMEOUT_SEC`, `CHEAT_TRIAL_MODEL`, `CHEAT_TRIAL_COST_PER_TRIAL_USD`, `OPENROUTER_API_KEY`, `TB_CHECK_TIMEOUT_SEC`, `VENDOR_STALE_DAYS`, `GPTZERO_API_KEY` |
 | Cost | `LLM_BUDGET_USD`, `AGENT_RUN_BUDGET_USD`, `MIN_TRIAL_COST_USD`, `MIN_TRIALS_FOR_RATE` |
 | Second opinion | `SECOND_OPINION_MODEL` (claude-sonnet-5-5), `SECOND_OPINION_REASONING_EFFORT` (medium) |
 | Gates | `GRADER_ISOLATION_ENFORCE` |

@@ -7,6 +7,7 @@ import { toast } from "sonner";
 import {
   api,
   type PipelineGroup,
+  type PipelineModelStage,
   type PipelineOptions,
   type PipelineStage,
   type PipelineView,
@@ -111,6 +112,65 @@ function Containers() {
         {slots.data.in_use} in use · {slots.data.waiting} waiting · for this whole machine
         {slots.data.saved == null && ` (the .env default)`}
       </span>
+    </div>
+  );
+}
+
+const KIND_TEXT: Record<PipelineModelStage["kind"], string> = {
+  judge: "judge call",
+  evaluator: "Terminus-2 evaluator",
+  agent: "Terminus-2 agent",
+};
+
+/** One model picker per check that calls a model; "Default" sends nothing, so the .env setting applies. */
+function ModelPickers({
+  picked,
+  disabled,
+  onPick,
+}: {
+  picked: Record<string, string>;
+  disabled: boolean;
+  onPick: (key: string, model: string) => void;
+}) {
+  const models = useQuery({ queryKey: ["pipeline-models"], queryFn: api.pipelineModels });
+  if (!models.data) return null;
+  return (
+    <div className="space-y-2">
+      <div className="flex flex-wrap items-baseline gap-2">
+        <span className="text-xs font-medium uppercase text-muted-foreground">Models</span>
+        <span className="text-xs text-muted-foreground">
+          Default is the .env setting for that check. A pick applies to the next run from this panel
+          only.
+        </span>
+      </div>
+      <div className="grid gap-x-6 gap-y-1.5 text-sm sm:grid-cols-2">
+        {models.data.stages.map((s) => (
+          <label key={s.key} className="flex items-center gap-2">
+            <span className="w-44 shrink-0">
+              {s.label}
+              <span className="block text-[11px] text-muted-foreground">{KIND_TEXT[s.kind]}</span>
+            </span>
+            <select
+              className="h-8 min-w-0 flex-1 rounded-md border bg-background px-2 text-sm"
+              value={picked[s.key] ?? ""}
+              disabled={disabled}
+              onChange={(e) => onPick(s.key, e.target.value)}
+            >
+              <option value="">Default: {s.default}</option>
+              {s.choices
+                .filter((m) => m !== s.default)
+                .map((m) => (
+                  <option key={m} value={m}>
+                    {m}
+                  </option>
+                ))}
+            </select>
+          </label>
+        ))}
+      </div>
+      <p className="text-xs text-muted-foreground">
+        Cheat Trial: 3 trials, each its own run with a $10 cost cap (only that trial stops).
+      </p>
     </div>
   );
 }
@@ -353,6 +413,17 @@ export function RunGroupsPanel({
           </label>
         ))}
       </div>
+
+      <ModelPickers
+        picked={chosen.models ?? {}}
+        disabled={running}
+        onPick={(key, model) => {
+          const next = { ...(chosen.models ?? {}) };
+          if (model) next[key] = model;
+          else delete next[key];
+          set({ models: next });
+        }}
+      />
 
       {(running || ["stopped", "cancelled", "interrupted"].includes(data.state)) && (
         <div className="flex flex-wrap gap-2">

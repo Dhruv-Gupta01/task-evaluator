@@ -324,6 +324,17 @@ export interface PipelineOptions {
   agent_trials_n: number;
   agent_time_limit_min: number;
   agent_max_cost_usd: number;
+  // stage key -> provider/name picked on the Run checks panel; a missing key = the .env default
+  models?: Record<string, string>;
+}
+
+// GET /pipeline/models: the model each model-using check runs on unless one is picked.
+export interface PipelineModelStage {
+  key: string;
+  label: string;
+  kind: "judge" | "evaluator" | "agent";
+  default: string;
+  choices: string[];
 }
 
 export interface PipelineStage {
@@ -1664,10 +1675,17 @@ export const api = {
     fetch(
       `${API_BASE_URL}/submissions/${id}/pipeline/start?${new URLSearchParams([
         ["groups", groups],
-        ...Object.entries(options).map(([k, v]) => [k, String(v)]),
+        ...Object.entries(options)
+          .filter(([k]) => k !== "models")
+          .map(([k, v]) => [k, String(v)]),
+        ...(options.models && Object.keys(options.models).length
+          ? [["models", JSON.stringify(options.models)]]
+          : []),
       ])}`,
       { method: "POST" },
     ).then(handle<unknown>),
+  pipelineModels: () =>
+    fetch(`${API_BASE_URL}/pipeline/models`).then(handle<{ stages: PipelineModelStage[] }>),
   pipelineResume: (id: string) =>
     fetch(`${API_BASE_URL}/submissions/${id}/pipeline/resume`, { method: "POST" }).then(
       handle<unknown>,
