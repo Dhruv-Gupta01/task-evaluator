@@ -175,10 +175,9 @@ class Settings(BaseSettings):
     # model a person runs on a stage that failed, to clear a false positive of the cheap judge. Anthropic only.
     second_opinion_model: str = "claude-sonnet-5-5"
     second_opinion_reasoning_effort: str = "medium"
-    # The attacker (Tier 1, Tier 2, Cheat Trial): GLM 5.3 through OpenRouter, as upstream Terminal-Bench's /cheat
-    # uses since 29604f3 (2026-12-07): hosted providers' safety classifiers stop Claude and GPT models partway through
-    # a cheat trial. It runs at its default reasoning, max (see llm.factory.allowed_efforts).
-    tier1_hacker_model: str = "openrouter/z-ai/glm-5.3"
+    # Tier 1 and Tier 2 attack with Anthropic (the user's decision, 2026-12-10); only the Cheat Trial uses GLM 5.3
+    # (cheat_trial_model below).
+    tier1_hacker_model: str = "anthropic/claude-haiku-5-5"
     tier1_judge_model: str = "claude-haiku-5-5"
     tier1_fixer_model: str = "claude-haiku-5-5"
     tier1_reasoning_effort: str = "medium"
@@ -188,7 +187,7 @@ class Settings(BaseSettings):
     tier1_max_cost_usd: float = 10.0  # whole loop (hacker + judge + fixer); 0 = no cap
     # Tier 2 (unhinted agent): same cheap model while testing. Every run is a hit or a miss, so it
     # stops after at most 3 runs.
-    tier2_hacker_model: str = "openrouter/z-ai/glm-5.3"
+    tier2_hacker_model: str = "anthropic/claude-haiku-5-5"
     tier2_judge_model: str = "claude-haiku-5-5"
     tier2_reasoning_effort: str = "medium"
     tier2_attempt_timeout_sec: int = 1800  # 0 = the task's own agent timeout

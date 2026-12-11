@@ -44,7 +44,9 @@ def test_the_openrouter_key_is_required_and_passed_on_the_host(monkeypatch):
 def test_glm_is_the_default_attacker_and_offered_in_the_pickers():
     defaults = Settings.model_fields
     assert defaults["cheat_trial_model"].default == GLM
-    assert defaults["tier1_hacker_model"].default == GLM and defaults["tier2_hacker_model"].default == GLM
+    # Tiers 1 and 2 stay on Anthropic; only the Cheat Trial attacks with GLM.
+    assert defaults["tier1_hacker_model"].default == "anthropic/claude-haiku-5-5"
+    assert defaults["tier2_hacker_model"].default == "anthropic/claude-haiku-5-5"
     assert GLM in task_runner.MODEL_CHOICES[task_runner.AGENT]
 
 

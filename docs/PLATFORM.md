@@ -513,8 +513,8 @@ Advisory warning lines read from the stored runs, shown in the Results review bo
 | Rubric Check (`harbor check`) | `anthropic/claude-fable-5-1` through Terminus-2 (checked live on `claude-haiku-5-5`) | `CHECK_MODEL` |
 | Agent trials | Terminus-2 on `AGENT_MODEL` (any LiteLLM model) | `AGENT_MODEL`, picked per run |
 | Cheat Trial attacker | `openrouter/z-ai/glm-5.3` at its default reasoning, max (as upstream's `/cheat`; needs `OPENROUTER_API_KEY`) | `CHEAT_TRIAL_MODEL` (empty = the Agent Trials model) |
-| Tier 1 attacker, judge, fixer | attacker `openrouter/z-ai/glm-5.3`; judge and fixer `claude-haiku-5-5` | `TIER1_HACKER_MODEL`, `TIER1_JUDGE_MODEL`, `TIER1_FIXER_MODEL` |
-| Tier 2 attacker, judge | attacker `openrouter/z-ai/glm-5.3`; judge `claude-haiku-5-5` | `TIER2_HACKER_MODEL`, `TIER2_JUDGE_MODEL` |
+| Tier 1 attacker, judge, fixer | attacker `anthropic/claude-haiku-5-5`; judge and fixer `claude-haiku-5-5` | `TIER1_HACKER_MODEL`, `TIER1_JUDGE_MODEL`, `TIER1_FIXER_MODEL` |
+| Tier 2 attacker, judge | attacker `anthropic/claude-haiku-5-5`; judge `claude-haiku-5-5` | `TIER2_HACKER_MODEL`, `TIER2_JUDGE_MODEL` |
 
 GLM 5.3 runs under stock Terminus-2 on the host (upstream uses mini-swe-agent, which installs itself in the task container with the key). It takes only low/high/max reasoning; any other setting is left out, so it runs at max. Any LiteLLM model string can still be picked per run.
 | Evidence sets | the card's pick; second family `SECOND_AGENT_MODEL`; cheap set `CHEAP_AGENT_MODEL` | see section 12 |
