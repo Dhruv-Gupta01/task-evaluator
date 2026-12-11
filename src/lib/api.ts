@@ -326,6 +326,8 @@ export interface PipelineOptions {
   agent_max_cost_usd: number;
   // stage key -> provider/name picked on the Run checks panel; a missing key = the .env default
   models?: Record<string, string>;
+  // stage key -> per-trial caps for the agent stages; a missing value = the stage's own setting, 0 = no cap
+  limits?: Record<string, { cost?: number; turns?: number }>;
 }
 
 // GET /pipeline/models: the model each model-using check runs on unless one is picked.
@@ -335,6 +337,8 @@ export interface PipelineModelStage {
   kind: "judge" | "evaluator" | "agent";
   default: string;
   choices: string[];
+  // agent stages only: the per-trial cost ($) and turns used when the panel sets none (0 = no cap)
+  limits?: { cost: number; turns: number } | null;
 }
 
 export interface PipelineStage {
@@ -1676,10 +1680,13 @@ export const api = {
       `${API_BASE_URL}/submissions/${id}/pipeline/start?${new URLSearchParams([
         ["groups", groups],
         ...Object.entries(options)
-          .filter(([k]) => k !== "models")
+          .filter(([k]) => k !== "models" && k !== "limits")
           .map(([k, v]) => [k, String(v)]),
         ...(options.models && Object.keys(options.models).length
           ? [["models", JSON.stringify(options.models)]]
+          : []),
+        ...(options.limits && Object.keys(options.limits).length
+          ? [["limits", JSON.stringify(options.limits)]]
           : []),
       ])}`,
       { method: "POST" },

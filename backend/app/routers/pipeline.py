@@ -153,6 +153,47 @@ def model_defaults() -> dict[str, str]:
     }
 
 
+def limit_defaults() -> dict[str, dict]:
+    """Per-trial caps each agent stage uses when the panel sets none: dollars and turns (0 = no cap)."""
+    s = get_settings()
+    turns = s.llm_max_iters
+    return {
+        "tier1": {"cost": s.tier1_attempt_cost_usd, "turns": turns},
+        "cheat_trial": {"cost": s.cheat_trial_cost_per_trial_usd, "turns": s.cheat_trial_max_turns},
+        "tier2": {"cost": s.tier2_attempt_cost_usd, "turns": turns},
+        "agent_trials": {"cost": 0, "turns": turns},
+    }
+
+
+def parse_limits(raw: str | None) -> dict[str, dict]:
+    """The `limits` query value (JSON: stage key -> {cost, turns}) checked; missing or null values dropped."""
+    if not raw:
+        return {}
+    try:
+        picked = json.loads(raw)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="limits must be a JSON object") from None
+    if not isinstance(picked, dict):
+        raise HTTPException(status_code=400, detail="limits must be a JSON object")
+    out: dict[str, dict] = {}
+    for key, value in picked.items():
+        if key not in limit_defaults() or not isinstance(value, dict):
+            raise HTTPException(status_code=400, detail=f"no per-trial cap can be set for {key!r}")
+        entry = {}
+        cost, turns = value.get("cost"), value.get("turns")
+        if cost is not None:
+            if isinstance(cost, bool) or not isinstance(cost, (int, float)) or not 0 <= cost <= 10_000:
+                raise HTTPException(status_code=400, detail=f"{key}: cost must be between 0 and 10000")
+            entry["cost"] = float(cost)
+        if turns is not None:
+            if isinstance(turns, bool) or not isinstance(turns, int) or not 0 <= turns <= 100_000:
+                raise HTTPException(status_code=400, detail=f"{key}: turns must be a whole number from 0 to 100000")
+            entry["turns"] = turns
+        if entry:
+            out[key] = entry
+    return out
+
+
 def model_choices() -> list[dict]:
     """One entry per model stage: its kind, the default and the models the panel offers (default first)."""
     defaults = model_defaults()
@@ -161,7 +202,8 @@ def model_choices() -> list[dict]:
     for key, kind in pipeline.MODEL_STAGES.items():
         pool = [m for m in known if kind != "judge" or llm_factory.judge_model_error(m) is None]
         out.append({"key": key, "label": pipeline.STAGES[key].label, "kind": kind, "default": defaults[key],
-                    "choices": list(dict.fromkeys([defaults[key], *pool]))})
+                    "choices": list(dict.fromkeys([defaults[key], *pool])),
+                    "limits": limit_defaults().get(key)})
     return out
 
 
@@ -193,6 +235,8 @@ def parse_models(raw: str | None) -> dict[str, str]:
 async def start_stage(db: Session, sid: str, key: str, options: dict) -> None:
     api = stages_api
     m = (options.get("models") or {}).get(key) or None
+    lim = (options.get("limits") or {}).get(key) or {}
+    caps = {"max_cost_per_trial_usd": lim.get("cost"), "max_turns": lim.get("turns")}
     calls = {
         "build": lambda: api.trigger_validate(sid, build=True, db=db),
         "static_checks": lambda: api.trigger_static_checks(sid, db=db),
@@ -213,9 +257,9 @@ async def start_stage(db: Session, sid: str, key: str, options: dict) -> None:
         "edge_cases": lambda: api.trigger_edge_cases(sid, probe=False, probe_covered=False, model=m, db=db),
         "variant_probe": lambda: api.trigger_variant_probe(sid, model=m, db=db),
         "weak_probe": lambda: api.trigger_weak_probe(sid, model=m, db=db),
-        "tier1": lambda: api.trigger_tier1(sid, model=m, db=db),
-        "cheat_trial": lambda: api.trigger_cheat_trial(sid, cheat_prompt="targeted", n=3, model=m, db=db),
-        "tier2": lambda: api.trigger_tier2(sid, model=m, db=db),
+        "tier1": lambda: api.trigger_tier1(sid, model=m, **caps, db=db),
+        "cheat_trial": lambda: api.trigger_cheat_trial(sid, cheat_prompt="targeted", n=3, model=m, **caps, db=db),
+        "tier2": lambda: api.trigger_tier2(sid, model=m, **caps, db=db),
         "verifier_soak": lambda: api.trigger_verifier_soak(sid, n=pipeline.SOAK_RUNS, db=db),
         "ai_judge_review": lambda: None,  # nothing to start: detection is read straight from the files
         "regrade": lambda: api.trigger_regrade(sid, kind="agent", source="previous", classify=False, db=db),
@@ -224,7 +268,7 @@ async def start_stage(db: Session, sid: str, key: str, options: dict) -> None:
         "review_report": lambda: api.trigger_review_report(sid, model=m, db=db),
         "agent_trials": lambda: api.trigger_agent_trials(
             sid, n=int(options["agent_trials_n"]), max_cost_usd=float(options["agent_max_cost_usd"]),
-            agent_timeout_min=int(options["agent_time_limit_min"]), model=m, db=db,
+            agent_timeout_min=int(options["agent_time_limit_min"]), model=m, **caps, db=db,
         ),
     }
     result = calls[key]()
@@ -463,6 +507,7 @@ async def start_pipeline(
     agent_time_limit_min: int = 30,
     agent_max_cost_usd: float = 10.0,
     models: str | None = None,
+    limits: str | None = None,
     db: Session = Depends(get_db),
 ) -> dict:
     """Run one group, a few groups that follow each other, or all five ("all"), from the start. The model groups
@@ -484,6 +529,7 @@ async def start_pipeline(
         "include_agent_trials": include_agent_trials, "agent_trials_n": agent_trials_n,
         "agent_time_limit_min": agent_time_limit_min, "agent_max_cost_usd": agent_max_cost_usd,
         "models": parse_models(models),
+        "limits": parse_limits(limits),
     }
     row = _row(db, submission_id)
     old = pipeline.read_state(row.logs) if row else None

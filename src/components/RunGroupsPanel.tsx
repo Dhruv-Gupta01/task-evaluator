@@ -122,15 +122,22 @@ const KIND_TEXT: Record<PipelineModelStage["kind"], string> = {
   agent: "Terminus-2 agent",
 };
 
-/** One model picker per check that calls a model; "Default" sends nothing, so the .env setting applies. */
+type Limits = NonNullable<PipelineOptions["limits"]>;
+
+/** One model picker per check that calls a model; "Default" sends nothing, so the .env setting applies.
+ * Agent checks also get a cost and a turns cap for each trial (0 = no cap). */
 function ModelPickers({
   picked,
+  limits,
   disabled,
   onPick,
+  onLimit,
 }: {
   picked: Record<string, string>;
+  limits: Limits;
   disabled: boolean;
   onPick: (key: string, model: string) => void;
+  onLimit: (key: string, field: "cost" | "turns", value: number) => void;
 }) {
   const models = useQuery({ queryKey: ["pipeline-models"], queryFn: api.pipelineModels });
   if (!models.data) return null;
@@ -143,14 +150,15 @@ function ModelPickers({
           only.
         </span>
       </div>
-      <div className="grid gap-x-6 gap-y-1.5 text-sm sm:grid-cols-2">
+      <div className="grid gap-x-6 gap-y-1.5 text-sm xl:grid-cols-2">
         {models.data.stages.map((s) => (
-          <label key={s.key} className="flex items-center gap-2">
+          <div key={s.key} className="flex flex-wrap items-center gap-2">
             <span className="w-44 shrink-0">
               {s.label}
               <span className="block text-[11px] text-muted-foreground">{KIND_TEXT[s.kind]}</span>
             </span>
             <select
+              aria-label={`${s.label} model`}
               className="h-8 min-w-0 flex-1 rounded-md border bg-background px-2 text-sm"
               value={picked[s.key] ?? ""}
               disabled={disabled}
@@ -165,11 +173,39 @@ function ModelPickers({
                   </option>
                 ))}
             </select>
-          </label>
+            {s.limits && (
+              <>
+                <label className="flex items-center gap-1 text-xs text-muted-foreground">
+                  $/trial
+                  <NumberField
+                    className="h-8 w-16"
+                    min={0}
+                    step="any"
+                    value={limits[s.key]?.cost ?? s.limits.cost}
+                    disabled={disabled}
+                    onValue={(n) => n >= 0 && onLimit(s.key, "cost", n)}
+                  />
+                </label>
+                <label className="flex items-center gap-1 text-xs text-muted-foreground">
+                  turns
+                  <NumberField
+                    className="h-8 w-16"
+                    min={0}
+                    step={1}
+                    value={limits[s.key]?.turns ?? s.limits.turns}
+                    disabled={disabled}
+                    onValue={(n) => Number.isInteger(n) && n >= 0 && onLimit(s.key, "turns", n)}
+                  />
+                </label>
+              </>
+            )}
+          </div>
         ))}
       </div>
       <p className="text-xs text-muted-foreground">
-        Cheat Trial: 3 trials, each its own run with a $10 cost cap (only that trial stops).
+        $/trial and turns are per trial (per attempt for Tier 1 and Tier 2); 0 means no cap. A trial
+        that reaches its cost cap is stopped alone and the next one still runs. Agent Trials also
+        keep the whole-run cap below.
       </p>
     </div>
   );
@@ -416,7 +452,16 @@ export function RunGroupsPanel({
 
       <ModelPickers
         picked={chosen.models ?? {}}
+        limits={chosen.limits ?? {}}
         disabled={running}
+        onLimit={(key, field, value) =>
+          set({
+            limits: {
+              ...(chosen.limits ?? {}),
+              [key]: { ...(chosen.limits?.[key] ?? {}), [field]: value },
+            },
+          })
+        }
         onPick={(key, model) => {
           const next = { ...(chosen.models ?? {}) };
           if (model) next[key] = model;

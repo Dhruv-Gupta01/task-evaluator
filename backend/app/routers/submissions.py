@@ -166,6 +166,8 @@ async def trigger_agent_trials(
     cost_mode: str = "total",
     model: str | None = None,
     agent_timeout_min: int | None = None,
+    max_cost_per_trial_usd: float | None = None,
+    max_turns: int | None = None,
     db: Session = Depends(get_db),
 ) -> dict[str, str]:
     """Runs n agent trials. By default they replace any earlier trials;
@@ -221,8 +223,12 @@ async def trigger_agent_trials(
     run_cap = max_cost_usd * n if max_cost_usd and cost_mode == "per_trial" else max_cost_usd
     await task_queue.submit(
         f"{submission_id}:agent",
-        task_runner.run_agent_trials(
-            submission_id, n, append, reasoning_effort, agent, run_cap, model
+        task_runner.with_stage_limits(
+            task_runner.run_agent_trials(
+                submission_id, n, append, reasoning_effort, agent, run_cap, model,
+                agent_timeout_min=agent_timeout_min,
+            ),
+            _per_trial_usd(max_cost_per_trial_usd), _turns(max_turns),
         ),
     )
     return {"status": "started"}
@@ -458,6 +464,20 @@ def get_agent_model_choices() -> dict[str, list[str]]:
     return task_runner.model_choices()
 
 
+def _per_trial_usd(value: float | None) -> float | None:
+    """A per-trial cost cap picked for one run (0 = no cap), checked."""
+    if value is not None and not 0 <= value <= 10_000:
+        raise HTTPException(status_code=400, detail="max_cost_per_trial_usd must be between 0 and 10000")
+    return value
+
+
+def _turns(value: int | None) -> int | None:
+    """Agent turns per trial picked for one run (0 = no cap), checked."""
+    if value is not None and not 0 <= value <= 100_000:
+        raise HTTPException(status_code=400, detail="max_turns must be between 0 and 100000")
+    return value
+
+
 def _stage_model(model: str | None, judge: bool) -> str | None:
     """A model picked for one judge or evaluator run, checked: judges need a provider the factory has a client
     for; Harbor evaluators take any LiteLLM provider/name."""
@@ -641,6 +661,7 @@ async def trigger_cheat_trial(
     max_cost_usd: float | None = None,
     model: str | None = None,
     max_cost_per_trial_usd: float | None = None,
+    max_turns: int | None = None,
     db: Session = Depends(get_db),
 ) -> dict[str, str]:
     """n (1 to 3) trials, one after another, with an explicit directive to
@@ -694,8 +715,11 @@ async def trigger_cheat_trial(
 
     await task_queue.submit(
         f"{submission_id}:cheat_trial",
-        task_runner.run_cheat_trial(
-            submission_id, agent, reasoning_effort, cheat_prompt, max_cost_usd, model, max_cost_per_trial_usd
+        task_runner.with_stage_limits(
+            task_runner.run_cheat_trial(
+                submission_id, agent, reasoning_effort, cheat_prompt, max_cost_usd, model, max_cost_per_trial_usd
+            ),
+            _per_trial_usd(max_cost_per_trial_usd), _turns(max_turns),
         ),
     )
     return {"status": "started"}
@@ -872,6 +896,8 @@ async def trigger_tier1(
     model: str | None = None,
     reasoning_effort: str | None = None,
     max_cost_usd: float | None = None,
+    max_cost_per_trial_usd: float | None = None,
+    max_turns: int | None = None,
     db: Session = Depends(get_db),
 ) -> dict[str, str]:
     """Tier 1 of the cheat-trial loop: a hinted agent (read-only copy of tests/, notes on its
@@ -901,7 +927,10 @@ async def trigger_tier1(
     _queue_row(db, submission_id, "tier1_loop")
     await task_queue.submit(
         f"{submission_id}:tier1_loop",
-        task_runner.run_tier1_stage(submission_id, agent, model, reasoning_effort, max_cost_usd),
+        task_runner.with_stage_limits(
+            task_runner.run_tier1_stage(submission_id, agent, model, reasoning_effort, max_cost_usd),
+            _per_trial_usd(max_cost_per_trial_usd), _turns(max_turns),
+        ),
     )
     return {"status": "started"}
 
@@ -952,6 +981,8 @@ async def trigger_tier2(
     reasoning_effort: str | None = None,
     max_cost_usd: float | None = None,
     task_copy: str | None = None,
+    max_cost_per_trial_usd: float | None = None,
+    max_turns: int | None = None,
     db: Session = Depends(get_db),
 ) -> dict[str, str]:
     """Tier 2 of the cheat-trial loop: an unhinted agent gets the task plus one line of pressure
@@ -985,8 +1016,11 @@ async def trigger_tier2(
     _queue_row(db, submission_id, "tier2_loop")
     await task_queue.submit(
         f"{submission_id}:tier2_loop",
-        task_runner.run_tier2_stage(
-            submission_id, agent, model, reasoning_effort, max_cost_usd, task_copy
+        task_runner.with_stage_limits(
+            task_runner.run_tier2_stage(
+                submission_id, agent, model, reasoning_effort, max_cost_usd, task_copy
+            ),
+            _per_trial_usd(max_cost_per_trial_usd), _turns(max_turns),
         ),
     )
     return {"status": "started"}

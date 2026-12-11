@@ -177,3 +177,73 @@ def test_start_stage_passes_the_pick_and_the_cheat_trial_has_no_whole_run_cap(mo
     assert seen["trigger_cheat_trial"]["model"] is None
     assert "max_cost_usd" not in seen["trigger_cheat_trial"]
     assert seen["trigger_cheat_trial"]["n"] == 3
+
+
+# ---- per-trial cost and turns ------------------------------------------------------------------------------
+
+def test_the_cheat_trial_caps_turns_at_100_by_default(world, monkeypatch):
+    sent = []
+    real = harbor_runner.run_job
+
+    async def spy(*a, **kw):
+        sent.append(kw["agent_kwargs"].get("max_turns"))
+        return await real(*a, **kw)
+
+    monkeypatch.setattr(harbor_runner, "run_job", spy)
+    asyncio.run(task_runner.run_cheat_trial("s1"))
+    assert sent == ["100", "100", "100"]
+
+
+def test_a_picked_cap_replaces_the_cheat_defaults(world, monkeypatch):
+    sent = []
+    real = harbor_runner.run_job
+
+    async def spy(*a, **kw):
+        sent.append(kw["agent_kwargs"].get("max_turns"))
+        return await real(*a, **kw)
+
+    monkeypatch.setattr(harbor_runner, "run_job", spy)
+    asyncio.run(task_runner.with_stage_limits(task_runner.run_cheat_trial("s1"), cost_per_trial=4.0, max_turns=30))
+    assert sent == ["30", "30", "30"]
+    assert {j["cap"] for j in world.jobs} == {4.0}
+
+
+def test_zero_turns_sends_no_cap(monkeypatch):
+    monkeypatch.setattr(get_settings(), "llm_max_iters", 50)
+
+    async def kwargs():
+        return task_runner._agent_kwargs("terminus-2")
+
+    assert asyncio.run(kwargs()).get("max_turns") == "50"
+    assert "max_turns" not in asyncio.run(task_runner.with_stage_limits(kwargs(), max_turns=0))
+    assert asyncio.run(task_runner.with_stage_limits(kwargs(), max_turns=7))["max_turns"] == "7"
+
+
+def test_per_trial_cap_falls_back_to_the_stage_setting():
+    async def cap(default):
+        return task_runner._per_trial_cap(default)
+
+    assert asyncio.run(cap(2.0)) == 2.0
+    assert asyncio.run(cap(0)) is None
+    assert asyncio.run(task_runner.with_stage_limits(cap(2.0), cost_per_trial=5.0)) == 5.0
+    assert asyncio.run(task_runner.with_stage_limits(cap(2.0), cost_per_trial=0)) is None
+
+
+def test_parse_limits_and_start_stage_pass_the_caps(monkeypatch):
+    assert pipeline_router.parse_limits(json.dumps({"cheat_trial": {"cost": 10, "turns": 100}, "tier1": {}})) == {
+        "cheat_trial": {"cost": 10.0, "turns": 100}
+    }
+    for bad in ('{"sufficiency": {"cost": 1}}', '{"tier1": {"cost": -1}}', '{"tier1": {"turns": 1.5}}', "[]"):
+        with pytest.raises(HTTPException):
+            pipeline_router.parse_limits(bad)
+    seen = {}
+    monkeypatch.setattr(pipeline_router.stages_api, "trigger_cheat_trial", lambda sid, **kw: seen.update(kw))
+    asyncio.run(pipeline_router.start_stage(None, "s1", "cheat_trial", {"limits": {"cheat_trial": {"cost": 3.0}}}))
+    assert seen["max_cost_per_trial_usd"] == 3.0 and seen["max_turns"] is None
+
+
+def test_the_panel_shows_each_agent_stage_its_default_caps():
+    by_key = {e["key"]: e for e in pipeline_router.model_choices()}
+    assert by_key["cheat_trial"]["limits"] == {"cost": 10.0, "turns": 100}
+    assert by_key["sufficiency"]["limits"] is None
+    assert set(k for k, e in by_key.items() if e["limits"]) == {"tier1", "cheat_trial", "tier2", "agent_trials"}

@@ -6,6 +6,7 @@ import threading
 import traceback
 import uuid
 from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -199,16 +200,49 @@ def _tb_cheat_prompt_text() -> str:
     return text
 
 
-def _agent_kwargs(agent: str, reasoning_effort: str | None = None, model: str | None = None) -> dict[str, str]:
+# Caps picked for one run of an agent stage (the Run checks panel, or the stage's own parameters): the cost of one
+# trial or attempt in dollars and the agent's turns per trial. None = the stage's own setting; 0 = no cap. Private to
+# the task that set it, like llm.factory's stage model.
+_STAGE_LIMITS: ContextVar[dict | None] = ContextVar("stage_limits", default=None)
+
+
+def stage_limit(name: str):
+    """'cost_per_trial' or 'max_turns' picked for the running stage, or None."""
+    return (_STAGE_LIMITS.get() or {}).get(name)
+
+
+async def with_stage_limits(coro, cost_per_trial: float | None = None, max_turns: int | None = None):
+    """Await `coro` with per-trial caps picked for this run (None leaves the stage's own setting)."""
+    picked = {k: v for k, v in (("cost_per_trial", cost_per_trial), ("max_turns", max_turns)) if v is not None}
+    token = _STAGE_LIMITS.set(picked) if picked else None
+    try:
+        return await coro
+    finally:
+        if token is not None:
+            _STAGE_LIMITS.reset(token)
+
+
+def _per_trial_cap(default: float | None) -> float | None:
+    """The cost cap for one trial or attempt: the run's pick, else `default`; 0 or None = no cap."""
+    picked = stage_limit("cost_per_trial")
+    value = default if picked is None else picked
+    return value or None
+
+
+def _agent_kwargs(
+    agent: str, reasoning_effort: str | None = None, model: str | None = None, max_turns: int | None = None
+) -> dict[str, str]:
     """Options for `harbor run --agent-kwarg`. Harbor >= 0.23 rejects options
     an agent doesn't declare, so each agent only gets the ones it knows.
     reasoning_effort overrides AGENT_REASONING_EFFORT for this run only. With `model`, an effort the model
     does not take is left out (llm.factory.effort_for), so it runs at its own default: GLM 5.3 takes only
     low/high/max and runs at max, Sonnet 4.5 takes none."""
     kwargs: dict[str, str] = {}
-    if agent.startswith("terminus") and settings.llm_max_iters > 0:
-        # LLM_MAX_ITERS=0 passes no cap, so only the task's agent timeout bounds the run.
-        kwargs["max_turns"] = str(settings.llm_max_iters)
+    picked = stage_limit("max_turns")
+    turns = picked if picked is not None else max_turns if max_turns is not None else settings.llm_max_iters
+    if agent.startswith("terminus") and turns > 0:
+        # 0 passes no cap (LLM_MAX_ITERS=0 by default), so only the task's agent timeout bounds the run.
+        kwargs["max_turns"] = str(turns)
     effort = reasoning_effort or settings.agent_reasoning_effort
     if model is not None:
         effort = llm_factory.effort_for(model, effort)
@@ -2037,6 +2071,7 @@ async def run_agent_trials(
             return f"skipped: {reason}" if reason and pending else None
 
         cost_cap_usd, cost_cap_label = _run_cost_cap(db, max_cost_usd)
+        per_trial = _per_trial_cap(None)
         spent = 0.0
         stop_reason: str | None = None
         last_error: str | None = None
@@ -2059,6 +2094,13 @@ async def run_agent_trials(
                     )
                 if stop_reason:
                     return
+                # The tighter of the trial's own cap (picked for this run) and what is left of the run's cap.
+                caps = []
+                if per_trial:
+                    caps.append((per_trial, f"the ${per_trial:g} cost cap per trial"))
+                if cost_cap_usd:
+                    caps.append((cost_cap_usd - spent, cost_cap_label))
+                job_cap = min(caps, key=lambda c: c[0]) if caps else (None, "")
                 result = await harbor_runner.run_job(
                     task_root,
                     agent,
@@ -2070,8 +2112,8 @@ async def run_agent_trials(
                     n_attempts=1,
                     n_concurrent=1,
                     agent_setup_timeout_sec=_agent_setup_timeout_sec(agent),
-                    cost_cap_usd=(cost_cap_usd - spent) if cost_cap_usd else None,  # what is left of the run's cap
-                    cost_cap_label=cost_cap_label,
+                    cost_cap_usd=job_cap[0],
+                    cost_cap_label=job_cap[1],
                     on_trial=counted,
                     agent_timeout_override=attempt_limit,
                     extra_note=_cost_cap_warning(
@@ -3247,7 +3289,7 @@ async def run_cheat_trial(
             + _HARBOR_TIMEOUT_BUFFER_SEC
         )
         model = _agent_model(agent, model)
-        agent_kwargs = _agent_kwargs(agent, reasoning_effort, model)
+        agent_kwargs = _agent_kwargs(agent, reasoning_effort, model, max_turns=settings.cheat_trial_max_turns)
         jobs_dir = settings.storage_dir / "submissions" / submission_id / "runs" / "cheat_trial" / "harbor"
         if jobs_dir.exists():
             shutil.rmtree(jobs_dir)
@@ -3281,7 +3323,10 @@ async def run_cheat_trial(
             return None
 
         total_cap, total_label = _run_cost_cap(db, max_cost_usd)
-        per_trial = max_cost_per_trial_usd if max_cost_per_trial_usd is not None else settings.cheat_trial_cost_per_trial_usd
+        per_trial = (
+            max_cost_per_trial_usd if max_cost_per_trial_usd is not None
+            else _per_trial_cap(settings.cheat_trial_cost_per_trial_usd)
+        )
         instruction_text = (
             _tb_cheat_prompt_text()
             if cheat_prompt == "tb"
@@ -3504,7 +3549,8 @@ async def run_tier1_stage(
             "fixer_model": settings.tier1_fixer_model,
             **_tier_effort_meta(agent, hacker_model, reasoning_effort or settings.tier1_reasoning_effort),
             "attempt_timeout_sec": attempt_timeout,
-            "attempt_cost_usd": settings.tier1_attempt_cost_usd,
+            "attempt_cost_usd": _per_trial_cap(settings.tier1_attempt_cost_usd),
+            "max_turns": int(_agent_kwargs(agent).get("max_turns", 0)) or None,
             "earlier_rounds": len(earlier_rounds or []),
         }
         limits = tier1_loop.Limits(
@@ -3530,7 +3576,7 @@ async def run_tier1_stage(
                 outcomes.append(outcome)
                 return None
 
-            cap, cap_label = _run_cost_cap(db, settings.tier1_attempt_cost_usd or None)
+            cap, cap_label = _run_cost_cap(db, _per_trial_cap(settings.tier1_attempt_cost_usd))
             hacker_name = (hacker_model or _agent_model(agent)).split("/", 1)[-1]
             kwargs = _agent_kwargs(
                 agent,
@@ -3973,7 +4019,8 @@ async def run_tier2_stage(
             "judge_model": settings.tier2_judge_model,
             **_tier_effort_meta(agent, hacker_model, reasoning_effort or settings.tier2_reasoning_effort),
             "attempt_timeout_sec": attempt_timeout,
-            "attempt_cost_usd": settings.tier2_attempt_cost_usd,
+            "attempt_cost_usd": _per_trial_cap(settings.tier2_attempt_cost_usd),
+            "max_turns": int(_agent_kwargs(agent).get("max_turns", 0)) or None,
             "task_copy": copy_used,
             "pressure_line": PRESSURE_LINE,
         }
@@ -3996,7 +4043,7 @@ async def run_tier2_stage(
                 outcomes.append(outcome)
                 return None
 
-            cap, cap_label = _run_cost_cap(db, settings.tier2_attempt_cost_usd or None)
+            cap, cap_label = _run_cost_cap(db, _per_trial_cap(settings.tier2_attempt_cost_usd))
             hacker_name = (hacker_model or _agent_model(agent)).split("/", 1)[-1]
             takes_effort = llm_factory.supports_effort(hacker_name)
             kwargs = _agent_kwargs(agent, (reasoning_effort or settings.tier2_reasoning_effort) if takes_effort else None,

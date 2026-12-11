@@ -106,6 +106,9 @@ DEFAULT_OPTIONS: dict = {
     "agent_time_limit_min": 30,
     "agent_max_cost_usd": 10.0,
     "models": {},  # stage key -> provider/name picked on the Run checks panel; missing = the .env default
+    # stage key -> {"cost": $ per trial/attempt, "turns": agent turns per trial}, agent stages only; a missing
+    # value = the stage's own setting, 0 = no cap
+    "limits": {},
 }
 
 # The stages that call a model, and what kind of model each takes: "judge" calls the provider's API directly
