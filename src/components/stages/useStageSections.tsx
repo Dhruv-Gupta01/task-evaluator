@@ -8,7 +8,7 @@ import {
   api,
   AGENT_CHOICES,
   agentLabel,
-  REASONING_EFFORTS,
+  effortsForModel,
   RUBRIC_CHOICES,
   CHEAT_PROMPT_CHOICES,
   type AgentChoice,
@@ -1504,7 +1504,13 @@ export function useStageSections(id: string, data: Submission | undefined, inval
               <SelectContent>
                 <SelectItem value="same">Same as Agent Trials</SelectItem>
                 <SelectItem value="default">Server default</SelectItem>
-                {REASONING_EFFORTS.map((e) => (
+                {effortsForModel(
+                  cheatModel.includes("|")
+                    ? cheatModel.split("|")[1]
+                    : cheatModel === "same"
+                      ? agentModel
+                      : "glm-5.3",
+                ).map((e) => (
                   <SelectItem key={e} value={e}>
                     {e}
                   </SelectItem>
@@ -1646,7 +1652,7 @@ export function useStageSections(id: string, data: Submission | undefined, inval
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value="default">Default</SelectItem>
-                {REASONING_EFFORTS.map((e) => (
+                {effortsForModel(agentModel).map((e) => (
                   <SelectItem key={e} value={e}>
                     {e}
                   </SelectItem>

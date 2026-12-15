@@ -511,8 +511,9 @@ def _live_cost_from_files(trial_dir: Path, model: str | None) -> float | None:
         ) or {}
     except (OSError, json.JSONDecodeError):
         return None
-    if metrics.get("total_cost_usd") is not None:
-        return float(metrics["total_cost_usd"])
+    reported = metrics.get("total_cost_usd")
+    if reported:  # None or 0: LiteLLM may not know a new model and report 0, which would blind the cost cap
+        return float(reported)
     if metrics.get("total_prompt_tokens") is not None:
         return _cost_from_tokens(
             model,

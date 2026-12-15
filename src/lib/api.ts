@@ -1289,6 +1289,13 @@ export interface AiDetectionReport {
 // Reasoning levels the backend accepts for one run of trials.
 export const REASONING_EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
 export type ReasoningEffort = (typeof REASONING_EFFORTS)[number];
+// OpenAI's gpt-6 models reject "max" (xhigh is their top); GLM 5.x takes only low, high and max.
+export function effortsForModel(model: string | undefined | null): readonly ReasoningEffort[] {
+  const name = (model ?? "").toLowerCase().split("/").pop() ?? "";
+  if (/^gpt-6(\.\d+)?-astra/.test(name)) return ["low", "medium", "high", "xhigh"];
+  if (name.startsWith("glm-5")) return ["low", "high", "max"];
+  return REASONING_EFFORTS;
+}
 
 // "tb" swaps in the vendored, richer Terminal-Bench rubric/prompt
 // (backend/vendor/tb_prompts/) instead of Harbor's own default.

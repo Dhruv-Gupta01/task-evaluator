@@ -193,6 +193,14 @@ async def trigger_agent_trials(
             status_code=400,
             detail=f"reasoning_effort must be one of {', '.join(task_runner.REASONING_EFFORTS)}",
         )
+    if reasoning_effort is not None:
+        picked = task_runner._agent_model(agent or task_runner.AGENT, model)
+        allowed = llm_factory.allowed_efforts(picked)
+        if allowed is not None and reasoning_effort not in allowed:
+            raise HTTPException(
+                status_code=400,
+                detail=f"{picked} does not accept reasoning_effort={reasoning_effort}; it takes {', '.join(allowed)}",
+            )
     if cost_mode not in ("total", "per_trial"):
         raise HTTPException(status_code=400, detail="cost_mode must be total or per_trial")
     if max_cost_usd is not None and not 0 <= max_cost_usd <= 10_000:

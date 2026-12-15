@@ -141,7 +141,12 @@ def supports_effort(model: str) -> bool:
 
 # Models that take only some reasoning efforts. GLM 5.x (Z.ai, through OpenRouter): reasoning is always on, and only
 # low, high and max are accepted; with none sent it runs at max, as upstream Terminal-Bench's /cheat does.
-_ALLOWED_EFFORTS = (("glm-5", ("low", "high", "max")),)
+_ALLOWED_EFFORTS = (
+    ("glm-5", ("low", "high", "max")),
+    # OpenAI's astra models reject "max" (HTTP 400); xhigh is their highest.
+    ("gpt-6-astra", ("low", "medium", "high", "xhigh")),
+    ("gpt-6.3-astra", ("low", "medium", "high", "xhigh")),
+)
 
 
 def allowed_efforts(model: str | None) -> tuple[str, ...] | None:

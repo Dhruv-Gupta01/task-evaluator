@@ -125,6 +125,7 @@ MODEL_CHOICES: dict[str, tuple[str, ...]] = {
         "openai/gpt-6-luna",
         "openai/gpt-6-sol",
         "openai/gpt-6-astra",
+        "openai/gpt-6.3-astra",
         "anthropic/claude-fable-5-1",
         "anthropic/claude-opus-5-5",
         "anthropic/claude-sonnet-5-5",
