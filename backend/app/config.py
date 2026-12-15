@@ -124,6 +124,14 @@ class Settings(BaseSettings):
     # HUNG_TRIAL_GRACE_SEC after its agent limit plus build and install allowances, or whose grader runs
     # past its own limit plus the grace, stops the job. 0 = off.
     hung_trial_grace_sec: int = 600
+    # Stall stop: a running agent trial whose last this-many steps were all empty replies (no message, no
+    # command) is stopped, and retried once like other infrastructure failures. Not a cost limit: a trial
+    # that is working never trips it. 0 = off.
+    stall_empty_steps: int = 30
+    # ... or this many empty steps among the last STALL_WINDOW_STEPS (a model that comes back for one real
+    # command between long runs of nothing). Either 0 = off.
+    stall_window_steps: int = 200
+    stall_window_empty: int = 150
     hung_trial_build_allowance_sec: int = 1800
     # Absolute agent timeout (seconds) applied to every task, overriding each
     # task.toml's [agent] timeout_sec. Terminal-Bench 4.0 uses a flat 8 hours

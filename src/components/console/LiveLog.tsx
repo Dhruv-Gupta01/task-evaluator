@@ -55,6 +55,42 @@ function trialSource(trial: LiveTrial, sources: LiveSource[]) {
   );
 }
 
+/** The model has answered with nothing for this many steps in a row: worth a look (the backend stops it at 30). */
+const STALL_WARN = 10;
+const stalled = (t: LiveTrial) => !t.finished && (t.empty_steps ?? 0) >= STALL_WARN;
+
+function StopTrial({
+  id,
+  path,
+  label,
+  stalled: isStalled,
+}: {
+  id: string;
+  path: string;
+  label: string;
+  stalled: boolean;
+}) {
+  const [state, setState] = useState<"idle" | "sent" | "error">("idle");
+  return (
+    <ConsoleButton
+      disabled={state === "sent"}
+      title="Stop this one trial. The others keep running; it gets no reward and is left out of the pass rate."
+      onClick={async () => {
+        if (!window.confirm(`Stop ${label}? It will get no reward.`)) return;
+        try {
+          await api.stopTrial(id, path);
+          setState("sent");
+        } catch {
+          setState("error");
+        }
+      }}
+      className={cn("mx-2 shrink-0", isStalled && "text-amber-500")}
+    >
+      {state === "sent" ? "Stopping…" : state === "error" ? "Could not stop" : "Stop trial"}
+    </ConsoleButton>
+  );
+}
+
 const usd = (n: number) => `$${n.toFixed(n >= 1 ? 2 : 3)}`;
 
 export function LiveBox({
@@ -105,13 +141,13 @@ export function LiveBox({
                   ? "pass"
                   : "fail";
             return (
-              <li key={t.path}>
+              <li key={t.path} className="flex items-center">
                 <button
                   type="button"
                   disabled={!source}
                   onClick={() => source && onWatch(source.path)}
                   className={cn(
-                    "grid w-full grid-cols-[14px_minmax(0,1fr)_auto_auto_minmax(0,1.3fr)] items-center gap-x-3 px-3 py-1.5 text-left hover:bg-raised",
+                    "grid min-w-0 flex-1 grid-cols-[14px_minmax(0,1fr)_auto_auto_minmax(0,1.3fr)] items-center gap-x-3 px-3 py-1.5 text-left hover:bg-raised",
                     source && watching === source.path && "bg-raised",
                   )}
                 >
@@ -126,18 +162,26 @@ export function LiveBox({
                     {t.cost_usd != null ? usd(t.cost_usd) : ""}
                   </span>
                   <span
-                    className="truncate font-mono text-[11px] text-ink-4"
+                    className={cn(
+                      "truncate font-mono text-[11px]",
+                      stalled(t) ? "text-amber-500" : "text-ink-4",
+                    )}
                     title={t.last_command ?? undefined}
                   >
                     {t.finished
                       ? t.reward != null
                         ? `reward ${t.reward}`
                         : "finished, no reward"
-                      : t.last_command
-                        ? `$ ${t.last_command}`
-                        : "starting"}
+                      : stalled(t)
+                        ? `${t.empty_steps} empty replies in a row`
+                        : t.last_command
+                          ? `$ ${t.last_command}`
+                          : "starting"}
                   </span>
                 </button>
+                {!t.finished && running && (
+                  <StopTrial id={id} path={t.path} label={t.label} stalled={stalled(t)} />
+                )}
               </li>
             );
           })}

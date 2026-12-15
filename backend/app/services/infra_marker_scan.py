@@ -25,6 +25,7 @@ _INFRA_MARKERS: list[tuple[re.Pattern, str]] = [
     (re.compile(r"no space left on device", re.I), "disk full on the host (no space left on device)"),
     (re.compile(r"litellm\.(Timeout|APIConnectionError)|APITimeoutError", re.I), "model request timed out or dropped"),
     (re.compile(r"Cannot connect to the Docker daemon|docker daemon is not running", re.I), "Docker daemon unreachable"),
+    (re.compile(r"agent stalled: trial"), "the agent stalled (a run of empty model replies)"),
     (re.compile(r"docker\.errors\.(ImageNotFound|APIError)", re.I), "Docker orchestration error (not a task-logic failure)"),
 ]
 

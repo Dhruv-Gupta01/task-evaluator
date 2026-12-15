@@ -400,6 +400,7 @@ export interface LiveTrial {
   turns: number;
   cost_usd: number | null;
   last_command: string | null;
+  empty_steps?: number; // trailing agent steps with no message and no command (a stalled model)
   finished: boolean;
   reward: number | null;
   modified: number | null;
@@ -1716,6 +1717,11 @@ export const api = {
     fetch(`${API_BASE_URL}/submissions/${id}/live?${new URLSearchParams({ stage })}`).then(
       handle<LiveSources>,
     ),
+  // Stop the one running trial at `path`; its Harbor job removes its containers, the others go on.
+  stopTrial: (id: string, path: string) =>
+    fetch(`${API_BASE_URL}/submissions/${id}/live/stop-trial?${new URLSearchParams({ path })}`, {
+      method: "POST",
+    }).then(handle<{ stopping: string }>),
   liveRead: (id: string, path: string, offset: number) =>
     fetch(
       `${API_BASE_URL}/submissions/${id}/live/read?${new URLSearchParams({ path, offset: String(offset) })}`,

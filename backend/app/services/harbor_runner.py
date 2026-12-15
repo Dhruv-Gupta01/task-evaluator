@@ -956,6 +956,71 @@ def hung_trial_reason(
     return None
 
 
+STALL_MARKER = "agent stalled"
+STOP_REQUEST_FILE = "STOP_REQUESTED"
+
+
+def _agent_steps(trajectory: Path) -> list[dict]:
+    try:
+        steps = json.loads(trajectory.read_text(errors="replace")).get("steps") or []
+    except (OSError, ValueError, AttributeError):
+        return []
+    return [s for s in steps if isinstance(s, dict) and s.get("source") == "agent"]
+
+
+def _is_empty(step: dict) -> bool:
+    return not step.get("tool_calls") and not str(step.get("message") or "").strip()
+
+
+def trailing_empty_steps(trajectory: Path) -> int:
+    """How many agent steps at the end of a Terminus-2 trajectory.json have no message and no tool call
+    (the model answered with nothing, the harness asked again). A step with either one ends the count.
+    Found live (2026-12-15): Haiku 5.5 answered empty after the "mark complete?" confirmation and kept
+    doing so for 1,700 steps, about $12 an hour, with nothing to stop it short of the agent timeout."""
+    count = 0
+    for step in reversed(_agent_steps(trajectory)):
+        if not _is_empty(step):
+            break
+        count += 1
+    return count
+
+
+def empty_in_window(trajectory: Path, window: int) -> int:
+    """How many of the last `window` agent steps are empty, or 0 while there are fewer than `window` steps.
+    Catches a trial that keeps coming back for one real command between long runs of empty replies (found
+    the same day: 169 of its last 200 steps empty, longest run 65, so no run alone reached the limit)."""
+    steps = _agent_steps(trajectory)
+    return sum(_is_empty(s) for s in steps[-window:]) if window > 0 and len(steps) >= window else 0
+
+
+def stalled_trial_reason(trial_dir: Path, limit: int | None = None, window: int | None = None,
+                         window_empty: int | None = None) -> str | None:
+    """Why a running trial counts as stalled, or None: its last `limit` agent steps (STALL_EMPTY_STEPS,
+    0 = off) were all empty, or `window_empty` of its last `window` were (STALL_WINDOW_STEPS and
+    STALL_WINDOW_EMPTY, 0 = off). The reason carries STALL_MARKER so the one automatic retry knows it."""
+    limit = settings.stall_empty_steps if limit is None else limit
+    window = settings.stall_window_steps if window is None else window
+    window_empty = settings.stall_window_empty if window_empty is None else window_empty
+    trajectory = trial_dir / "agent" / "trajectory.json"
+    if limit > 0:
+        n = trailing_empty_steps(trajectory)
+        if n >= limit:
+            return (
+                f"stopped: {STALL_MARKER}: trial {trial_dir.name} made {n} empty replies in a row "
+                f"(no message and no command; the limit is {limit}, STALL_EMPTY_STEPS), so it was stopped "
+                "instead of running on to its time limit. This is a model or harness fault, not a task result."
+            )
+    if window > 0 and window_empty > 0:
+        n = empty_in_window(trajectory, window)
+        if n >= window_empty:
+            return (
+                f"stopped: {STALL_MARKER}: trial {trial_dir.name} gave an empty reply (no message and no command) "
+                f"in {n} of its last {window} steps (the limit is {window_empty}, STALL_WINDOW_EMPTY), so it was "
+                "stopped instead of running on to its time limit. This is a model or harness fault, not a task result."
+            )
+    return None
+
+
 def _remove_trial_containers(trial_dir: Path) -> int:
     """Force-remove a stopped job's leftover containers for one trial (Harbor normally removes them, but
     not when it had to be killed). Returns how many were removed."""
@@ -1273,11 +1338,18 @@ async def _run_job(
         if stop_reason is not None or not job_dir.exists() or loop.time() - last_hang_check < _COST_CHECK_INTERVAL_SEC:
             return
         last_hang_check = loop.time()
+        if (job_dir / STOP_REQUEST_FILE).exists():
+            stop_reason = f"stopped: {job_dir.name} was stopped from the page by the user."
+            return
         finished = {p.parent for p in seen}
         for trial_dir in sorted(d for d in job_dir.iterdir() if d.is_dir()):
             if trial_dir in finished:
                 continue
             first_seen.setdefault(trial_dir, loop.time())
+            reason = stalled_trial_reason(trial_dir)
+            if reason:
+                stop_reason = reason
+                return
             reason = hung_trial_reason(
                 trial_dir, loop.time() - first_seen[trial_dir], agent_limit, verifier_limit, build_limit,
                 setup_allowance,

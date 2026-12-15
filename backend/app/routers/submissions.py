@@ -514,6 +514,18 @@ def live_sources(submission_id: str, stage: str, since: float | None = None, db:
     return live_logs.sources(_submission_dir(submission_id, db), stage, since)
 
 
+@router.post("/submissions/{submission_id}/live/stop-trial", status_code=202)
+def stop_trial(submission_id: str, path: str, db: Session = Depends(get_db)) -> dict:
+    """Stop the one running trial at `path` (a trial `path` from /live). Its Harbor job is stopped like a
+    cancelled run: containers removed, no reward, left out of the pass rate; the other trials go on.
+    A trial stopped by hand is not retried."""
+    try:
+        job = live_logs.request_stop(_submission_dir(submission_id, db), path)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"stopping": job}
+
+
 @router.get("/submissions/{submission_id}/live/read")
 def live_read(submission_id: str, path: str, offset: int = 0, db: Session = Depends(get_db)) -> dict:
     """New text of one live log from `offset` (or the whole current text of a rewritten file),

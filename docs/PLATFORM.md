@@ -581,7 +581,7 @@ The container limit is set on the same panel and saved in `storage/settings.json
   Tier 0 probes, image builds); a start also waits for `MIN_FREE_MEMORY_MB` free (Linux) and
   `CONTAINER_START_GAP_SEC` after the previous start. The CPU-load Oracle takes every slot. `GET /container-slots`.
 - **Hung trials**: a trial still in its agent phase well past its agent limit (plus build, install and
-  `HUNG_TRIAL_GRACE_SEC`), or whose grader runs past its own limit, stops the job and its containers are removed.
+  `HUNG_TRIAL_GRACE_SEC`), or whose grader runs past its own limit, stops the job and its containers are removed. A stall stop does the same for a trial whose last `STALL_EMPTY_STEPS` (30; 0 = off) agent steps were all empty, or `STALL_WINDOW_EMPTY` (150) of its last `STALL_WINDOW_STEPS` (200) were (no message, no command; found live 2026-12-15, a model answering nothing for 1,700 steps at about $12 an hour): the reason says `agent stalled`, so the one automatic infra retry runs it again, and a second stall is left for a person. A trial can also be stopped by hand from the live box (`POST /submissions/{id}/live/stop-trial?path=`, a `STOP_REQUESTED` file in its job folder): no reward, left out of the pass rate, never retried.
 - **No login**: anyone who can reach the backend can start spending money. Keep it on localhost.
 
 ---

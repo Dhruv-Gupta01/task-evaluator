@@ -152,6 +152,9 @@ def _trial_summary(trial: Path, sub_dir: Path, stage_root: Path) -> dict:
                 break
     except (OSError, ValueError, AttributeError):
         pass
+    from app.services.harbor_runner import trailing_empty_steps
+
+    empty_steps = trailing_empty_steps(trial / "agent" / "trajectory.json")
     finished, reward = False, None
     try:
         result = json.loads((trial / "result.json").read_text())
@@ -169,10 +172,32 @@ def _trial_summary(trial: Path, sub_dir: Path, stage_root: Path) -> dict:
         "turns": turns,
         "cost_usd": float(cost) if isinstance(cost, (int, float)) else None,
         "last_command": redact_secrets(last) if last else None,
+        "empty_steps": empty_steps,
         "finished": finished,
         "reward": reward if isinstance(reward, (int, float)) else None,
         "modified": _mtime(trial / "agent" / "trajectory.json") or _mtime(trial / "trial.log"),
     }
+
+
+def request_stop(sub_dir: Path, rel: str) -> str:
+    """Ask the Harbor job that runs one unfinished trial to stop (it removes its containers). `rel` is the
+    trial folder as `sources` lists it (`path`). The job notices within about 10 seconds. Returns the job
+    name; raises ValueError with a reason when the path is not a running trial of this submission."""
+    parts = Path(rel).parts
+    if not parts or Path(rel).is_absolute() or ".." in parts or "harbor" not in parts:
+        raise ValueError("not a trial folder")
+    trial = sub_dir / rel
+    root = sub_dir.resolve()
+    if trial.is_symlink() or trial.parent.is_symlink() or not trial.is_dir():
+        raise ValueError("no such trial")
+    if root not in trial.resolve().parents or "artifacts" in parts:
+        raise ValueError("not a trial folder")
+    if (trial / "result.json").exists():
+        raise ValueError("this trial has already finished")
+    from app.services.harbor_runner import STOP_REQUEST_FILE
+
+    (trial.parent / STOP_REQUEST_FILE).write_text("stop requested from the page\n")
+    return trial.parent.name
 
 
 def _mtime(path: Path) -> float | None:
