@@ -404,6 +404,11 @@ async def run_pipeline(sid: str, resume: bool) -> None:
                     await asyncio.sleep(_POLL_SEC)
             red = [k for k in keys if doc["stages"][k]["state"] == pipeline.FAILED]
             if red:
+                # say why a stage that waits for something never started, so it does not look stuck
+                names = ", ".join(pipeline.STAGES[k].label for k in red)
+                for k in list(doc["stages"]):
+                    if doc["stages"][k]["state"] == pipeline.WAITING:
+                        _mark(doc, k, pipeline.WAITING, f"not started: {names} failed. Clear it (a second opinion or a re-run) or continue past it, then Resume.")
                 doc["state"] = "stopped"
                 doc["stop"] = {"stages": red, "reasons": {k: doc["stages"][k]["reason"] for k in red}}
                 _save(db, sid, doc, "failed")

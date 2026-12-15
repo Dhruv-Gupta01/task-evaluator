@@ -422,3 +422,10 @@ def test_a_trials_cost_cap_of_zero_means_no_run_cap(monkeypatch):
     assert task_runner._run_cost_cap(None, 0.0, default=False) == (None, "")
     assert task_runner._run_cost_cap(None, None)[0] == 5.0
     assert task_runner._run_cost_cap(None, 12.0)[0] == 12.0
+
+
+def test_a_stage_left_waiting_by_a_red_card_says_why(world):
+    world.outcome["sufficiency"] = ("failed", "x")
+    view = go(world, api.start_pipeline)
+    waiting = [s for s in view["stages"] if s["state"] == "waiting"]
+    assert waiting and all("not started" in (s["reason"] or "") and "Instruction Sufficiency" in s["reason"] for s in waiting)

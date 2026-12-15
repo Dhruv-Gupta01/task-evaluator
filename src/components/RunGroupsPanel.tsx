@@ -311,7 +311,7 @@ function GroupRow({
                 <span className={`text-xs ${MARK[s.state].tone}`}>{MARK[s.state].text}</span>
                 <span className="w-12 text-right text-xs text-muted-foreground">{took(s)}</span>
               </div>
-              {s.reason && ["amber", "failed", "skipped"].includes(s.state) && (
+              {s.reason && ["amber", "failed", "skipped", "waiting"].includes(s.state) && (
                 <div className="ml-5 text-xs text-muted-foreground">{s.reason}</div>
               )}
             </li>
