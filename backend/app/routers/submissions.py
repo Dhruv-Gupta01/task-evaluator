@@ -174,7 +174,7 @@ async def trigger_agent_trials(
     append=true keeps them and adds n more after the last one.
     reasoning_effort sets the agent's reasoning level for these trials only
     (default: AGENT_REASONING_EFFORT from .env). The agent is always terminus-2
-    (`agent`, if sent, must be terminus-2). max_cost_usd caps this run's cost instead of
+    (`agent`, if sent, must be terminus-2). max_cost_usd (0 = no cap for this run) caps this run's cost instead of
     AGENT_RUN_BUDGET_USD: cost_mode "total" is the whole run, "per_trial" means
     max_cost_usd x n for the run (the job stops when that total is reached; a
     single trial is not cut off on its own). The monthly budget still applies
@@ -195,7 +195,7 @@ async def trigger_agent_trials(
         )
     if cost_mode not in ("total", "per_trial"):
         raise HTTPException(status_code=400, detail="cost_mode must be total or per_trial")
-    if max_cost_usd is not None and not 0 < max_cost_usd <= 10_000:
+    if max_cost_usd is not None and not 0 <= max_cost_usd <= 10_000:
         raise HTTPException(status_code=400, detail="max_cost_usd must be between 0 and 10000")
     if n < 1 or n > settings.max_agent_trials:
         raise HTTPException(

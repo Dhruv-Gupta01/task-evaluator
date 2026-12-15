@@ -405,3 +405,20 @@ def test_the_view_lists_the_amber_cards_even_without_a_run(db):
     put(db, "leakage_scan", "failed", "two findings", reward=0)
     view = api.get_pipeline("s1", db=db)
     assert view["state"] == "not-run" and list(view["amber"]) == ["leakage_scan"]
+
+
+def test_a_finished_run_shows_what_the_cards_say_now(world):
+    world.outcome["sufficiency"] = ("failed", "x")
+    go(world, api.start_pipeline)
+    world.cards["sufficiency"] = ("passed", None)  # cleared by a second opinion, after the run stopped
+    with world.factory() as db:
+        view = api.get_pipeline("s1", db=db)
+    assert states(view)["sufficiency"] == "passed" and view["stop"] is None and view["state"] == "stopped"
+
+
+def test_a_trials_cost_cap_of_zero_means_no_run_cap(monkeypatch):
+    monkeypatch.setattr(task_runner.settings, "agent_run_budget_usd", 5.0)
+    monkeypatch.setattr(task_runner.settings, "llm_budget_usd", 0.0)
+    assert task_runner._run_cost_cap(None, 0.0, default=False) == (None, "")
+    assert task_runner._run_cost_cap(None, None)[0] == 5.0
+    assert task_runner._run_cost_cap(None, 12.0)[0] == 12.0

@@ -444,11 +444,26 @@ def _view(db: Session, sid: str) -> dict:
     options = doc["options"] if doc else pipeline.DEFAULT_OPTIONS
     in_run = set(doc["groups"]) if doc else set()
     schema = submission_service.to_schema(db.get(Submission, sid))
+    run_state = doc["state"] if doc else "not-run"
+    if run_state == "running" and not task_queue.is_running(f"{sid}:pipeline"):
+        run_state = "interrupted"
+
+    def stored(key: str) -> dict | None:
+        """What the last run saved for this stage. Once the run is over the card is what counts (a re-run or a
+        second opinion changes it); only an override, or why a stage could not start, is known to the run alone."""
+        entry = (doc or {}).get("stages", {}).get(key)
+        if entry is None or run_state == "running" or entry["state"] == pipeline.OVERRIDDEN:
+            return entry
+        now, reason = card_verdict(db, sid, key, schema)
+        if now == pipeline.NOT_RUN and entry["state"] in (pipeline.WAITING, pipeline.FAILED, pipeline.SKIPPED):
+            return entry
+        return {**entry, "state": now, "reason": reason if now in (pipeline.AMBER, pipeline.FAILED) else None}
+
     groups = []
     for group, label in pipeline.GROUPS:
         listed = []
         for key in dict(pipeline.included(options)).get(group, []):
-            entry = (doc or {}).get("stages", {}).get(key) if group in in_run else None
+            entry = stored(key) if group in in_run else None
             if entry is None:
                 # Not part of the last run: show what its card says.
                 state, reason = card_verdict(db, sid, key, schema)
@@ -460,16 +475,17 @@ def _view(db: Session, sid: str) -> dict:
     base = {"groups": groups, "overrides": (doc or {}).get("overrides", []), "options": options, "amber": amber,
             "run_groups": (doc or {}).get("groups", [])}
     if doc is None:
-        return {"state": "not-run", "stages": [], "stop": None, **base}
-    state = doc["state"]
-    if state == "running" and not task_queue.is_running(f"{sid}:pipeline"):
-        state = "interrupted"
+        return {"state": run_state, "stages": [], "stop": None, **base}
     stages = [
         {"key": k, "label": pipeline.STAGES[k].label, "phase": 2 if pipeline.STAGES[k].uses_model else 1,
-         **doc["stages"].get(k, {"state": pipeline.WAITING, "reason": None})}
+         **(stored(k) or {"state": pipeline.WAITING, "reason": None})}
         for _, keys in pipeline.included(doc["options"], doc["groups"]) for k in keys
     ]
-    return {"state": state, "stages": stages, "stop": doc["stop"], **base}
+    stop = doc["stop"]
+    if stop and run_state != "running":  # drop the red cards that have since been cleared
+        red = [k for k in stop["stages"] if (stored(k) or {}).get("state") == pipeline.FAILED]
+        stop = {**stop, "stages": red, "reasons": {k: stop["reasons"][k] for k in red}} if red else None
+    return {"state": run_state, "stages": stages, "stop": stop, **base}
 
 
 def _submission_or_404(db: Session, sid: str) -> Submission:

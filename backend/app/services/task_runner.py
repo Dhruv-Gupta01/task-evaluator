@@ -282,14 +282,15 @@ def _cost_cap_warning(cap_usd: float | None, label: str, n: int, timeout_sec: fl
     )
 
 
-def _run_cost_cap(db, requested_usd: float | None = None) -> tuple[float | None, str]:
+def _run_cost_cap(db, requested_usd: float | None = None, default: bool = True) -> tuple[float | None, str]:
     """The tightest dollar limit for one agent-trials run: the per-run budget
     (the amount set in the UI for this run, else AGENT_RUN_BUDGET_USD) and
-    what's left of this month's budget, which the UI can lower but never raise."""
+    what's left of this month's budget, which the UI can lower but never raise. default=False leaves out
+    AGENT_RUN_BUDGET_USD (the run asked for no cap of its own)."""
     caps: list[tuple[float, str]] = []
     if requested_usd:
         caps.append((requested_usd, "the cost cap set for this run"))
-    elif settings.agent_run_budget_usd > 0:
+    elif default and settings.agent_run_budget_usd > 0:
         caps.append((settings.agent_run_budget_usd, "AGENT_RUN_BUDGET_USD"))
     if settings.llm_budget_usd > 0:
         remaining = max(settings.llm_budget_usd - budget.spent_this_month(db), 0.0)
@@ -2070,7 +2071,7 @@ async def run_agent_trials(
             reason = budget.exceeded_message(db)
             return f"skipped: {reason}" if reason and pending else None
 
-        cost_cap_usd, cost_cap_label = _run_cost_cap(db, max_cost_usd)
+        cost_cap_usd, cost_cap_label = _run_cost_cap(db, max_cost_usd, default=max_cost_usd != 0)  # 0 = no run cap
         per_trial = _per_trial_cap(None)
         spent = 0.0
         stop_reason: str | None = None

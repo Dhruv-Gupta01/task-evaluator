@@ -548,7 +548,7 @@ The submission page runs the checks in five groups, each with its own button, in
 |---|---|
 | Before trials · no model | Build → Static Checks, TB Static Checks, Grader Isolation, Leakage Scan, Answer Exposure (no container), Oracle, Worker Probe, Fresh Build, Tier 0; Oracle → Nop, Hash Proof (ticked only); the CPU-load Oracle last and alone |
 | Before trials · model | AI Detection, Rubric Check, Sufficiency (3 runs), Edge Cases (no container); Variant and Weak-Answer probes, Tier 1, Cheat Trial (3, targeted, $10 per trial); Tier 1 → Tier 2 |
-| Agent trials | Agent Trials (trials, minutes per trial and cost cap set on the panel) |
+| Agent trials | Agent Trials (trials, minutes per trial and cost cap set on the panel; cap 0 = no cap for the run, the monthly budget still applies) |
 | After trials · no model | Re-grade against the previous upload (skipped when there is none, or when it ran a different major task version), Verifier Soak (25 grades) |
 | After trials · model | Failure Analysis (TB rubric), Agent Rubric; both → Review Report |
 
