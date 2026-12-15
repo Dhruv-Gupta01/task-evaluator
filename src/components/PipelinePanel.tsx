@@ -78,7 +78,7 @@ export function PipelinePanel({ id, onChange }: { id: string; onChange: () => vo
   });
 
   if (!data || !chosen) return null;
-  // A backend with the five group buttons; the panel below is for an older backend, which would
+  // A backend with the group buttons; the panel below is for an older backend, which would
   // ignore a group and run everything.
   if (data.groups)
     return <RunGroupsPanel id={id} data={{ ...data, groups: data.groups }} onChange={onChange} />;

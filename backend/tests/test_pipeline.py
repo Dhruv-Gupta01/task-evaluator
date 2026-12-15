@@ -23,9 +23,9 @@ def keys(options=None, groups=pipeline.GROUP_KEYS):
 
 def test_groups_run_free_then_model_before_and_after_the_trials():
     order = [g for g, _ in pipeline.included(pipeline.DEFAULT_OPTIONS)]
-    assert order == ["pre_free", "pre_model", "agents", "post_free", "post_model"]
+    assert order == ["pre_free", "pre_model", "tiers", "agents", "post_free", "post_model"]
     for group, ks in pipeline.included(pipeline.DEFAULT_OPTIONS):
-        assert all(pipeline.STAGES[k].uses_model == (group in ("pre_model", "agents", "post_model")) for k in ks)
+        assert all(pipeline.STAGES[k].uses_model == (group in ("pre_model", "tiers", "agents", "post_model")) for k in ks)
     assert keys()[0] == "build" and keys()[-1] == "review_report"
     # a stage only ever waits for stages of its own group
     for stage in pipeline.STAGES.values():
@@ -39,20 +39,25 @@ def test_what_each_stage_waits_for():
     assert pipeline.waits_for("nop", pre) == ["oracle"]
     assert set(pipeline.waits_for("cpu_load", pre)) == set(pre) - {"cpu_load"}
     model = keys(groups=["pre_model"])
-    assert pipeline.waits_for("tier2", model) == ["tier1"] and pipeline.waits_for("sufficiency", model) == []
-    # an option that removes what a stage waits for does not leave it waiting
-    assert pipeline.waits_for("tier2", ["tier2"]) == []
+    assert pipeline.waits_for("sufficiency", model) == [] and "tier_cycle" not in model
+    # Tier 0, 1 and 2 are one stage, the loop, in a group of their own
+    assert keys(groups=["tiers"]) == ["tier_cycle"] and pipeline.waits_for("tier_cycle", ["tier_cycle"]) == []
+    assert not {"tier0", "tier1", "tier2"} & set(keys())
 
 
 def test_groups_parse_and_must_follow_each_other():
     assert pipeline.parse_groups("all") == list(pipeline.GROUP_KEYS)
     assert pipeline.parse_groups("pre_model") == ["pre_model"]
-    assert pipeline.parse_groups("agents,pre_model") == ["pre_model", "agents"]
+    assert pipeline.parse_groups("tiers,pre_model") == ["pre_model", "tiers"]
+    assert pipeline.parse_groups("tiers,agents") == ["tiers", "agents"]
+    with pytest.raises(ValueError):
+        pipeline.parse_groups("pre_model,agents")  # the tiers group lies between them
     with pytest.raises(ValueError):
         pipeline.parse_groups("pre_free,agents")
     with pytest.raises(ValueError):
         pipeline.parse_groups("everything")
-    assert pipeline.earlier_groups(["agents"]) == ["pre_free", "pre_model"]
+    assert pipeline.earlier_groups(["agents"]) == ["pre_free", "pre_model", "tiers"]
+    assert pipeline.earlier_groups(["tiers"]) == ["pre_free", "pre_model"]
 
 
 def test_the_cpu_load_oracle_runs_alone_and_hash_proof_is_off_by_default():
@@ -61,7 +66,7 @@ def test_the_cpu_load_oracle_runs_alone_and_hash_proof_is_off_by_default():
     assert "verifier_soak" in keys(groups=["post_free"])  # always on, after the trials
     assert "hash_proof" in keys({**pipeline.DEFAULT_OPTIONS, "include_hash_proof": True})
     off = keys({**pipeline.DEFAULT_OPTIONS, "include_cheat": False, "include_agent_trials": False})
-    assert not {"tier1", "tier2", "cheat_trial", "agent_trials"} & set(off)
+    assert not {"tier_cycle", "cheat_trial", "agent_trials"} & set(off)
     assert "agents" not in [g for g, _ in pipeline.included({**pipeline.DEFAULT_OPTIONS, "include_agent_trials": False})]
 
 
@@ -159,7 +164,7 @@ def test_stages_with_nothing_to_wait_for_start_together(world, monkeypatch):
     go(world, api.start_pipeline, groups="pre_free")
     started = world.started
     after_build = started[1:started.index("nop")]
-    assert {"static_checks", "oracle", "fresh_build", "tier0", "worker_probe"} <= set(after_build)
+    assert {"static_checks", "oracle", "fresh_build", "worker_probe"} <= set(after_build)
 
 
 def test_a_red_card_stops_new_starts_and_the_rest_of_the_group_finishes(world):
@@ -176,7 +181,7 @@ def test_a_red_card_in_a_model_group_stops_too(world):
     world.outcome["sufficiency"] = ("failed", "the card shows failed")
     view = go(world, api.start_pipeline)
     assert view["state"] == "stopped" and "cpu_load" in world.started and "agent_trials" not in world.started
-    assert "tier2" not in world.started or "tier1" in world.started
+    assert "tier_cycle" not in world.started  # the loop is the next group: it waits for this one to be clean
 
 
 def test_one_group_runs_alone_and_only_after_the_groups_before_it(world):
@@ -212,9 +217,9 @@ def test_regrade_is_skipped_not_red_when_it_cannot_run(world):
 
 
 def test_amber_does_not_stop(world):
-    world.outcome["tier0"] = ("amber", "inconclusive probes")
+    world.outcome["tier_cycle"] = ("amber", "no exploit, but not proof either")
     view = go(world, api.start_pipeline)
-    assert view["state"] == "done" and states(view)["tier0"] == "amber"
+    assert view["state"] == "done" and states(view)["tier_cycle"] == "amber"
 
 
 def test_resume_reuses_results_and_stops_again_while_still_red(world):

@@ -1,4 +1,4 @@
-// "Run checks" in five groups, each with its own button, plus the machine-wide container limit.
+// "Run checks" in six groups, each with its own button, plus the machine-wide container limit.
 // Inside a group the backend starts each stage as soon as what it waits for is done; the container
 // limit decides how many run at once. A red card stops new starts (services/pipeline.py).
 import { useState } from "react";
@@ -36,7 +36,7 @@ const STATE_TEXT = {
   interrupted: "Interrupted by a backend restart",
 };
 
-const MODEL_GROUPS = new Set(["pre_model", "agents", "post_model"]);
+const MODEL_GROUPS = new Set(["pre_model", "tiers", "agents", "post_model"]);
 const FINISHED = new Set(["passed", "amber", "overridden", "skipped"]);
 
 function took(stage: { started_at?: string | null; finished_at?: string | null }) {
@@ -391,7 +391,7 @@ export function RunGroupsPanel({
             disabled={running || act.isPending || firstBlocked.length > 0}
             onClick={() => start("all", anyModel)}
           >
-            Run all five
+            Run all six
           </Button>
         </div>
       </div>

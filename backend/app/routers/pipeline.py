@@ -26,7 +26,7 @@ _POLL_SEC = 5
 _RUN_KINDS = {  # card -> Run kinds whose logs may carry the "out of credit" message
     "sufficiency": ("sufficiency",), "edge_cases": ("edge_cases",), "rubric_check": ("rubric_check",),
     "variant_probe": ("variant_probe",), "weak_probe": ("weak_probe",), "ai_detection": ("ai_detection",),
-    "tier1": ("tier1_loop",), "tier2": ("tier2_loop",), "cheat_trial": ("cheat_trial",), "agent_trials": ("agent",),
+    "tier_cycle": ("tier_cycle", "tier1_loop", "tier2_loop"), "cheat_trial": ("cheat_trial",), "agent_trials": ("agent",),
 }
 
 
@@ -102,7 +102,7 @@ def card_verdict(db: Session, sid: str, key: str, schema=None) -> tuple[str, str
     logs = getattr(card, "logs", None)
     if key == "tier0":
         return pipeline.FAILED, "a probe got through the grader, or Tier 0 did not finish"
-    if key in ("tier1", "tier2"):
+    if key in ("tier1", "tier2", "tier_cycle"):
         return pipeline.tier_loop_verdict(logs)
     if key == "cheat_trial":
         words = [submission_service._cheat_outcome(r) for r in _rows(db, sid, "cheat_trial")]
@@ -148,7 +148,7 @@ def model_defaults() -> dict[str, str]:
         "rubric_check": s.check_model, "failure_analysis": s.analyze_model,
         "sufficiency": judge, "edge_cases": judge, "variant_probe": judge, "weak_probe": judge,
         "agent_rubric": judge, "review_report": judge,
-        "tier1": s.tier1_hacker_model or agent, "tier2": s.tier2_hacker_model or agent,
+        "tier_cycle": s.tier1_hacker_model or agent,
         "cheat_trial": s.cheat_trial_model or agent, "agent_trials": agent,
     }
 
@@ -158,9 +158,8 @@ def limit_defaults() -> dict[str, dict]:
     s = get_settings()
     turns = s.llm_max_iters
     return {
-        "tier1": {"cost": s.tier1_attempt_cost_usd, "turns": turns},
+        "tier_cycle": {"cost": s.tier1_attempt_cost_usd, "turns": turns},
         "cheat_trial": {"cost": s.cheat_trial_cost_per_trial_usd, "turns": s.cheat_trial_max_turns},
-        "tier2": {"cost": s.tier2_attempt_cost_usd, "turns": turns},
         "agent_trials": {"cost": 0, "turns": turns},
     }
 
@@ -248,7 +247,6 @@ async def start_stage(db: Session, sid: str, key: str, options: dict) -> None:
         "oracle": lambda: api.trigger_oracle(sid, n=3, stress=False, db=db),
         "nop": lambda: api.trigger_nop(sid, db=db),
         "fresh_build": lambda: api.trigger_fresh_build(sid, db=db),
-        "tier0": lambda: api.trigger_tier0(sid, repeats=1, harbor=True, db=db),
         "hash_proof": lambda: api.trigger_hash_proof(sid, db=db),
         "cpu_load": lambda: api.trigger_oracle(sid, n=1, stress=True, db=db),
         "ai_detection": lambda: api.trigger_ai_detection(sid, db=db),
@@ -257,9 +255,8 @@ async def start_stage(db: Session, sid: str, key: str, options: dict) -> None:
         "edge_cases": lambda: api.trigger_edge_cases(sid, probe=False, probe_covered=False, model=m, db=db),
         "variant_probe": lambda: api.trigger_variant_probe(sid, model=m, db=db),
         "weak_probe": lambda: api.trigger_weak_probe(sid, model=m, db=db),
-        "tier1": lambda: api.trigger_tier1(sid, model=m, **caps, db=db),
+        "tier_cycle": lambda: api.trigger_tier_cycle(sid, repeats=1, model=m, **caps, db=db),
         "cheat_trial": lambda: api.trigger_cheat_trial(sid, cheat_prompt="targeted", n=3, model=m, **caps, db=db),
-        "tier2": lambda: api.trigger_tier2(sid, model=m, **caps, db=db),
         "verifier_soak": lambda: api.trigger_verifier_soak(sid, n=pipeline.SOAK_RUNS, db=db),
         "ai_judge_review": lambda: None,  # nothing to start: detection is read straight from the files
         "regrade": lambda: api.trigger_regrade(sid, kind="agent", source="previous", classify=False, db=db),
@@ -425,7 +422,7 @@ async def _launch(db: Session, sid: str, doc: dict, resume: bool) -> None:
     await task_queue.submit(f"{sid}:pipeline", run_pipeline(sid, resume))
 
 
-_AMBER_CARDS = ("ai_detection", "tb_static_checks", "leakage_scan", "answer_exposure", "tier0", "tier1", "tier2", "cheat_trial", "agent_trials",
+_AMBER_CARDS = ("ai_detection", "tb_static_checks", "leakage_scan", "answer_exposure", "tier0", "tier1", "tier2", "tier_cycle", "cheat_trial", "agent_trials",
                 "verifier_soak")
 
 

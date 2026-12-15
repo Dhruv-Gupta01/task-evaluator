@@ -70,7 +70,12 @@ function SubmissionDetail() {
     },
   });
 
-  const invalidate = () => qc.invalidateQueries({ queryKey: ["submission", id] });
+  // Any individual run (a check, a second opinion) also refreshes the Run checks page and the task list.
+  const invalidate = () => {
+    void qc.invalidateQueries({ queryKey: ["pipeline", id] });
+    void qc.invalidateQueries({ queryKey: ["submissions"] });
+    return qc.invalidateQueries({ queryKey: ["submission", id] });
+  };
 
   // What each card and trial has cost so far (the Cost card at the end; every card also shows its own figure).
   const { data: cost } = useCost(id);

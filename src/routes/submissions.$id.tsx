@@ -75,7 +75,12 @@ function RunConsole() {
   const pipeline = useQuery({
     queryKey: ["pipeline", id],
     queryFn: () => api.pipeline(id),
-    refetchInterval: (q) => (q.state.data?.state === "running" ? 3000 : 15000),
+    // Quick while the pipeline runs or any single check is running, so a second opinion run from its own card
+    // shows on the Run checks page as soon as it ends.
+    refetchInterval: (q) =>
+      q.state.data?.state === "running" || (submission.data && hasActiveWork(submission.data))
+        ? 3000
+        : 15000,
   });
   const changes = useQuery({
     queryKey: ["changes", id],
@@ -93,7 +98,12 @@ function RunConsole() {
   const { data: cost } = useCost(id);
 
   const qc = useQueryClient();
-  const invalidate = () => qc.invalidateQueries({ queryKey: ["submission", id] });
+  // Any individual run (a check, a second opinion) also refreshes the Run checks page and the task list.
+  const invalidate = () => {
+    void qc.invalidateQueries({ queryKey: ["pipeline", id] });
+    void qc.invalidateQueries({ queryKey: ["submissions"] });
+    return qc.invalidateQueries({ queryKey: ["submission", id] });
+  };
   const data = submission.data;
   // Holds every run option (models, caps, repeats), so choices survive moving between stages.
   const { sections, mEvidence } = useStageSections(id, data, invalidate);

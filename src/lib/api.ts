@@ -359,7 +359,13 @@ export interface PipelineStage {
   finished_at?: string | null;
 }
 
-export type PipelineGroupKey = "pre_free" | "pre_model" | "agents" | "post_free" | "post_model";
+export type PipelineGroupKey =
+  | "pre_free"
+  | "pre_model"
+  | "tiers"
+  | "agents"
+  | "post_free"
+  | "post_model";
 
 export interface PipelineGroup {
   key: PipelineGroupKey;

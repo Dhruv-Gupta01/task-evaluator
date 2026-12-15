@@ -2,8 +2,9 @@
 waits for, and what stops a run. Pure logic; routers/pipeline.py starts the stages.
 
 Decided with the user (2026-12-07, groups and the scheduler 2026-12-08):
-- five groups, run in this order: before the agent trials without a model, before them with a model, the agent
-  trials, after them without a model, after them with a model. A group starts only when every earlier group has
+- six groups, run in this order: before the agent trials without a model, before them with a model, the cheat
+  tiers (Tier 0, 1 and 2 as one loop, decided 2026-12-15), the agent trials, after them without a model, after
+  them with a model. A group starts only when every earlier group has
   finished with no red card (a card continued past with a name and reason counts as finished);
 - inside a group a stage starts as soon as the stages it waits for (`after`) are done; how many run at once is
   only limited by the container slots (services/container_slots.py), and stages with no container never wait;
@@ -39,12 +40,13 @@ DONE_STATES = (PASSED, AMBER, OVERRIDDEN, SKIPPED)
 GROUPS: tuple[tuple[str, str], ...] = (
     ("pre_free", "Before trials · no model"),
     ("pre_model", "Before trials · model"),
+    ("tiers", "Cheat tiers · loop"),
     ("agents", "Agent trials"),
     ("post_free", "After trials · no model"),
     ("post_model", "After trials · model"),
 )
 GROUP_KEYS = tuple(g for g, _ in GROUPS)
-_MODEL_GROUPS = ("pre_model", "agents", "post_model")
+_MODEL_GROUPS = ("pre_model", "tiers", "agents", "post_model")
 
 
 @dataclass(frozen=True)
@@ -75,7 +77,6 @@ STAGES: dict[str, Stage] = {s.key: s for s in (
     Stage("oracle", "Oracle", "pre_free", _B),
     Stage("worker_probe", "Worker Probe", "pre_free", _B),
     Stage("fresh_build", "Fresh Build", "pre_free", _B),
-    Stage("tier0", "Tier 0 probes", "pre_free", _B),
     Stage("nop", "Nop", "pre_free", ("oracle",)),
     Stage("hash_proof", "Hash Proof", "pre_free", ("oracle",), option="include_hash_proof"),
     Stage("cpu_load", "Oracle under CPU load", "pre_free", alone=True),
@@ -85,9 +86,10 @@ STAGES: dict[str, Stage] = {s.key: s for s in (
     Stage("edge_cases", "Edge-Case Coverage", "pre_model", containers=False),
     Stage("variant_probe", "Valid-Variant Probe", "pre_model"),
     Stage("weak_probe", "Weak-Answer Probe", "pre_model"),
-    Stage("tier1", "Cheat Tier 1", "pre_model", option="include_cheat"),
     Stage("cheat_trial", "Cheat Trial", "pre_model", option="include_cheat"),
-    Stage("tier2", "Cheat Tier 2", "pre_model", ("tier1",), option="include_cheat"),  # runs on Tier 1's copy
+    # Tier 0, 1 and 2 as one loop (task_runner.run_tier_cycle): a round runs all three, Tier 1's patch starts a
+    # new round on the hardened copy, and it ends when a round needs no patch. Needs a passing Oracle.
+    Stage("tier_cycle", "Cheat tiers (Tier 0 → 1 → 2 loop)", "tiers", option="include_cheat"),
     Stage("agent_trials", "Agent Trials", "agents", option="include_agent_trials"),
     Stage("regrade", "Regrade", "post_free", skippable=True),
     Stage("verifier_soak", "Verifier Soak", "post_free"),
@@ -120,9 +122,8 @@ MODEL_STAGES: dict[str, str] = {
     "edge_cases": "judge",
     "variant_probe": "judge",
     "weak_probe": "judge",
-    "tier1": "agent",
+    "tier_cycle": "agent",
     "cheat_trial": "agent",
-    "tier2": "agent",
     "agent_trials": "agent",
     "failure_analysis": "evaluator",
     "agent_rubric": "judge",
@@ -205,7 +206,7 @@ def read_state(logs: str | None) -> dict | None:
     if not (isinstance(doc, dict) and "stages" in doc):
         return None
     # A run from before the groups covered what is now the first three.
-    doc.setdefault("groups", list(GROUP_KEYS[:3]))
+    doc.setdefault("groups", ["pre_free", "pre_model", "agents"])
     doc["options"] = with_defaults(doc.get("options") or {})
     return doc
 

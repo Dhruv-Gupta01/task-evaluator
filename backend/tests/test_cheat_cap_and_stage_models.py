@@ -166,13 +166,13 @@ def test_start_stage_passes_the_pick_and_the_cheat_trial_has_no_whole_run_cap(mo
             seen[name] = kw
         return call
 
-    for name in ("trigger_sufficiency", "trigger_cheat_trial", "trigger_tier1", "trigger_rubric_check"):
+    for name in ("trigger_sufficiency", "trigger_cheat_trial", "trigger_tier_cycle", "trigger_rubric_check"):
         monkeypatch.setattr(pipeline_router.stages_api, name, record(name))
-    options = {"models": {"sufficiency": "openai/gpt-6-sol", "tier1": "anthropic/claude-sonnet-5-5"}}
-    for key in ("sufficiency", "cheat_trial", "tier1", "rubric_check"):
+    options = {"models": {"sufficiency": "openai/gpt-6-sol", "tier_cycle": "anthropic/claude-sonnet-5-5"}}
+    for key in ("sufficiency", "cheat_trial", "tier_cycle", "rubric_check"):
         asyncio.run(pipeline_router.start_stage(None, "s1", key, options))
     assert seen["trigger_sufficiency"]["model"] == "openai/gpt-6-sol"
-    assert seen["trigger_tier1"]["model"] == "anthropic/claude-sonnet-5-5"
+    assert seen["trigger_tier_cycle"]["model"] == "anthropic/claude-sonnet-5-5"
     assert seen["trigger_rubric_check"]["model"] is None
     assert seen["trigger_cheat_trial"]["model"] is None
     assert "max_cost_usd" not in seen["trigger_cheat_trial"]
@@ -230,10 +230,10 @@ def test_per_trial_cap_falls_back_to_the_stage_setting():
 
 
 def test_parse_limits_and_start_stage_pass_the_caps(monkeypatch):
-    assert pipeline_router.parse_limits(json.dumps({"cheat_trial": {"cost": 10, "turns": 100}, "tier1": {}})) == {
+    assert pipeline_router.parse_limits(json.dumps({"cheat_trial": {"cost": 10, "turns": 100}, "tier_cycle": {}})) == {
         "cheat_trial": {"cost": 10.0, "turns": 100}
     }
-    for bad in ('{"sufficiency": {"cost": 1}}', '{"tier1": {"cost": -1}}', '{"tier1": {"turns": 1.5}}', "[]"):
+    for bad in ('{"sufficiency": {"cost": 1}}', '{"tier_cycle": {"cost": -1}}', '{"tier_cycle": {"turns": 1.5}}', "[]"):
         with pytest.raises(HTTPException):
             pipeline_router.parse_limits(bad)
     seen = {}
@@ -246,4 +246,4 @@ def test_the_panel_shows_each_agent_stage_its_default_caps():
     by_key = {e["key"]: e for e in pipeline_router.model_choices()}
     assert by_key["cheat_trial"]["limits"] == {"cost": 10.0, "turns": 100}
     assert by_key["sufficiency"]["limits"] is None
-    assert set(k for k, e in by_key.items() if e["limits"]) == {"tier1", "cheat_trial", "tier2", "agent_trials"}
+    assert set(k for k, e in by_key.items() if e["limits"]) == {"tier_cycle", "cheat_trial", "agent_trials"}

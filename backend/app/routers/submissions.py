@@ -954,6 +954,8 @@ async def trigger_tier_cycle(
     model: str | None = None,
     max_cost_usd: float | None = None,
     max_rounds: int | None = None,
+    max_cost_per_trial_usd: float | None = None,
+    max_turns: int | None = None,
     db: Session = Depends(get_db),
 ) -> dict[str, str]:
     """The whole cheat-trial pipeline in a loop: Tier 0, Tier 1, Tier 2 on the task, and whenever
@@ -980,7 +982,10 @@ async def trigger_tier_cycle(
         _queue_row(db, submission_id, kind)
     await task_queue.submit(
         f"{submission_id}:tiers",
-        task_runner.run_tier_cycle(submission_id, repeats, model, max_cost_usd, max_rounds),
+        task_runner.with_stage_limits(
+            task_runner.run_tier_cycle(submission_id, repeats, model, max_cost_usd, max_rounds),
+            _per_trial_usd(max_cost_per_trial_usd), _turns(max_turns),
+        ),
     )
     return {"status": "started"}
 
