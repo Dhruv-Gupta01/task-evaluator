@@ -1289,10 +1289,9 @@ export interface AiDetectionReport {
 // Reasoning levels the backend accepts for one run of trials.
 export const REASONING_EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
 export type ReasoningEffort = (typeof REASONING_EFFORTS)[number];
-// OpenAI's gpt-6 models reject "max" (xhigh is their top); GLM 5.x takes only low, high and max.
+// GLM 5.x takes only low, high and max.
 export function effortsForModel(model: string | undefined | null): readonly ReasoningEffort[] {
   const name = (model ?? "").toLowerCase().split("/").pop() ?? "";
-  if (/^gpt-6(\.\d+)?-astra/.test(name)) return ["low", "medium", "high", "xhigh"];
   if (name.startsWith("glm-5")) return ["low", "high", "max"];
   return REASONING_EFFORTS;
 }
@@ -1476,13 +1475,20 @@ export const api = {
     maxCost?: number,
     costMode?: "total" | "per_trial",
     model?: string,
+    append?: boolean,
   ) =>
     fetch(
       `${API_BASE_URL}/submissions/${id}/agent-trials?n=${n}` +
+        (append ? "&append=true" : "") +
         (reasoningEffort ? `&reasoning_effort=${reasoningEffort}` : "") +
         (agent ? `&agent=${agent}` : "") +
         (model ? `&model=${encodeURIComponent(model)}` : "") +
-        (maxCost ? `&max_cost_usd=${maxCost}&cost_mode=${costMode ?? "total"}` : ""),
+        (maxCost
+          ? costMode === "per_trial"
+            ? // a real cap on each trial, with no cap on the run as a whole
+              `&max_cost_per_trial_usd=${maxCost}&max_cost_usd=0`
+            : `&max_cost_usd=${maxCost}&cost_mode=total`
+          : ""),
       { method: "POST" },
     ).then(handle<unknown>),
   // rubric "default" is omitted from the query string; "tb" swaps in the

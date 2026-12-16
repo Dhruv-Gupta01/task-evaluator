@@ -171,6 +171,8 @@ export function useStageSections(id: string, data: Submission | undefined, inval
   // Empty = the server's AGENT_RUN_BUDGET_USD.
   const [costCap, setCostCap] = useState("");
   const [costMode, setCostMode] = useState<"total" | "per_trial">("total");
+  // Off = a new run replaces the earlier trials.
+  const [keepTrials, setKeepTrials] = useState(false);
   const { data: agentModels } = useQuery({
     queryKey: ["agent-models"],
     queryFn: api.getAgentModels,
@@ -191,6 +193,7 @@ export function useStageSections(id: string, data: Submission | undefined, inval
         Number(costCap) > 0 ? Number(costCap) : undefined,
         costMode,
         agentModel || undefined,
+        keepTrials,
       ),
     onSuccess: () => {
       const choice = AGENT_CHOICES.find((a) => a.value === agentChoice);
@@ -1678,6 +1681,14 @@ export function useStageSections(id: string, data: Submission | undefined, inval
                 <SelectItem value="per_trial">per trial</SelectItem>
               </SelectContent>
             </Select>
+            <label className="flex items-center gap-1.5 text-sm text-muted-foreground">
+              <input
+                type="checkbox"
+                checked={keepTrials}
+                onChange={(e) => setKeepTrials(e.target.checked)}
+              />
+              Keep earlier trials
+            </label>
             <RunButton
               label="Run Agent Trials"
               runningLabel="Running…"
@@ -1696,8 +1707,10 @@ export function useStageSections(id: string, data: Submission | undefined, inval
                 <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
                 <span>
                   That is under ${MIN_TRIAL_COST_USD} per trial; real trials have cost $3 to $42, so
-                  the cap may stop them early. The run stops as a whole when the total is reached,
-                  and a single trial can still use more than its share.
+                  the cap may stop them early.{" "}
+                  {costMode === "per_trial"
+                    ? "Each trial is stopped on its own when it reaches the cap."
+                    : "The run stops as a whole when the total is reached, and a single trial can still use more than its share."}
                 </span>
               </div>
             )}

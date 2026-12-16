@@ -1,3 +1,5 @@
+
+import re
 from contextlib import contextmanager
 from contextvars import ContextVar
 
@@ -143,9 +145,6 @@ def supports_effort(model: str) -> bool:
 # low, high and max are accepted; with none sent it runs at max, as upstream Terminal-Bench's /cheat does.
 _ALLOWED_EFFORTS = (
     ("glm-5", ("low", "high", "max")),
-    # OpenAI's astra models reject "max" (HTTP 400); xhigh is their highest.
-    ("gpt-6-astra", ("low", "medium", "high", "xhigh")),
-    ("gpt-6.3-astra", ("low", "medium", "high", "xhigh")),
 )
 
 
@@ -164,6 +163,13 @@ def effort_for(model: str | None, effort: str | None) -> str | None:
         return None
     allowed = allowed_efforts(model)
     return effort if allowed is None or effort in allowed else None
+
+
+def needs_responses_api(model: str | None, effort: str | None) -> bool:
+    """OpenAI's astra models take reasoning_effort="max" only on the Responses API (Chat Completions answers
+    HTTP 400), so the agent has to use it for that effort."""
+    name = (model or "").lower().rsplit("/", 1)[-1]
+    return effort == "max" and re.match(r"gpt-6(\.\d+)?-astra", name) is not None
 
 
 def get_anthropic_client(model: str, reasoning_effort: str | None = None) -> LLMClient:

@@ -249,6 +249,8 @@ def _agent_kwargs(
         effort = llm_factory.effort_for(model, effort)
     if effort:
         kwargs["reasoning_effort"] = effort
+    if agent.startswith("terminus") and llm_factory.needs_responses_api(model, effort):
+        kwargs["use_responses_api"] = "true"
     return kwargs
 
 
