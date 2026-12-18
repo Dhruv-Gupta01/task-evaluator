@@ -15,7 +15,13 @@ decided is that the change *breaks a stated rule*, so only that is asked again (
 "violation" (a real gap), "allowed" (a false alarm) or "unclear". The stage shows passed only when every slipped
 change is judged allowed, with a quote that really is in the agent-visible material.
 
-Anthropic models only, through `llm.factory.get_anthropic_client`.
+Rubric Check (added 2026-12-18, decided with the user): `harbor check` is run again, whole, on the stronger model
+(Terminus-2 on `anthropic/<model>`, the same rubric as the first run). It is offered when the first run scored
+nothing (no `checks`: a cheap model often ends without writing its result file) or reported blocking failures. The
+second model's scores then decide what the card shows; each blocking criterion is marked as failed by both models
+or by one only (`rubric_agreement`, matched by criterion name).
+
+Anthropic models only, through `llm.factory.get_anthropic_client` (Rubric Check: Terminus-2 with the same model).
 """
 from __future__ import annotations
 
@@ -25,7 +31,8 @@ import re
 SUFFICIENCY = "sufficiency_second_opinion"
 EDGE_CASES = "edge_cases_second_opinion"
 WEAK_PROBE = "weak_probe_second_opinion"
-KINDS = {"sufficiency": SUFFICIENCY, "edge_cases": EDGE_CASES, "weak_probe": WEAK_PROBE}
+RUBRIC_CHECK = "rubric_check_second_opinion"
+KINDS = {"sufficiency": SUFFICIENCY, "edge_cases": EDGE_CASES, "weak_probe": WEAK_PROBE, "rubric_check": RUBRIC_CHECK}
 _MODEL_RE = re.compile(r"^claude-[A-Za-z0-9][A-Za-z0-9.\-]{0,60}$")
 CHOICES = ("claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5-1", "claude-haiku-5-5")
 
@@ -112,6 +119,40 @@ def weak_status(reviews: list[dict]) -> tuple[str, int, int, int]:
     counts = {v: sum(1 for r in reviews if r.get("verdict") == v) for v in ("allowed", "violation", "unclear")}
     status = "passed" if reviews and counts["allowed"] == len(reviews) else "failed"
     return status, counts["allowed"], counts["violation"], counts["unclear"]
+
+
+def rubric_scored(doc: dict | None) -> bool:
+    """True when a stored Rubric Check result scored at least one criterion."""
+    return any((r or {}).get("checks") for r in (doc or {}).get("results") or [])
+
+
+def rubric_blocking(doc: dict | None) -> list[str]:
+    """The blocking criteria a stored Rubric Check result failed (its `summary`, see vendor_info.rubric_summary)."""
+    return list(((doc or {}).get("summary") or {}).get("blocking_fails") or [])
+
+
+def rubric_needs_opinion(status: str | None, doc: dict | None) -> bool:
+    """A finished Rubric Check is worth a second opinion when it scored nothing or failed a blocking criterion."""
+    if status not in ("passed", "failed"):
+        return False
+    return not rubric_scored(doc) or bool(rubric_blocking(doc))
+
+
+def rubric_agreement(first: dict | None, second: dict | None) -> dict:
+    """Blocking criteria failed by both models, by the first only, or by the second only. When the first run scored
+    nothing there is nothing to compare, so every failure of the second is "second only"."""
+    a, b = rubric_blocking(first), rubric_blocking(second)
+    return {
+        "both": [n for n in b if n in a],
+        "first_only": [n for n in a if n not in b],
+        "second_only": [n for n in b if n not in a],
+        "first_scored": rubric_scored(first),
+    }
+
+
+def rubric_decides(run) -> bool:
+    """A Rubric Check second opinion sets what the card shows only when it finished and scored criteria."""
+    return run is not None and run.status in ("passed", "failed") and rubric_scored(read_doc(run.logs))
 
 
 def read_doc(logs: str | None) -> dict | None:

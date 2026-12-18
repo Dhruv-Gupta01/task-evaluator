@@ -4134,6 +4134,57 @@ async def run_tier2_stage(
         db.close()
 
 
+async def _rubric_check_doc(
+    db, submission: Submission, model: str, effort: str, rubric: str, folder: str, label: str
+) -> dict:
+    """One `harbor check` over the extracted task with Terminus-2 on `model`; returns the JSON stored in the Run's
+    logs: {agent, model, effort, cost_usd, error, results, rubric, rubric_info, summary}. Shared by Rubric Check and
+    its second opinion. The cost is recorded under the "rubric_check" stage."""
+    check_root = settings.storage_dir / "submissions" / submission.id / "runs" / folder
+    outcome = await harbor_runner.run_check(
+        Path(submission.extracted_path),
+        check_root,
+        f"check-{uuid.uuid4().hex[:8]}",
+        AGENT,
+        model,
+        # the outer limit must outlast the agent's own, or it kills a run still inside its time
+        max(settings.check_timeout_sec,
+            settings.check_agent_timeout_sec + _agent_setup_timeout_sec(AGENT) + 600),
+        rubric_path=_TB_CHECK_RUBRIC if rubric == "tb" else None,
+        agent_setup_timeout_sec=_agent_setup_timeout_sec(AGENT),
+        agent_kwargs=_evaluator_kwargs(effort),
+        agent_timeout_sec=settings.check_agent_timeout_sec,
+    )
+    if outcome.cost_usd is not None:
+        budget.record(
+            db, submission.id, "rubric_check", model,
+            outcome.cost_usd, None, None, None,
+            agent=AGENT,
+            reasoning_effort=effort,
+            detail=f"harbor check, {rubric or 'default'} rubric{label}",
+        )
+
+    results = (outcome.report or {}).get("results") or []
+    info = vendor_info.rubric_info() if rubric == "tb" else None
+    schema_note = toml_format.known_fields_note(Path(submission.extracted_path)) if rubric == "tb" else None
+    return {
+        "agent": AGENT,
+        "model": model,
+        "effort": effort or None,
+        "cost_usd": outcome.cost_usd,
+        "error": outcome.error,
+        "results": results,
+        "rubric": rubric,
+        "rubric_info": info,
+        # Harbor ignores the rubric's `severity`, so a failed warning-level criterion
+        # is moved to `warnings` here: shown, never blocking.
+        "summary": vendor_info.rubric_summary(
+            results, info["warning_criteria"] if info else [],
+            {"task_toml_schema": schema_note} if schema_note else None,
+        ),
+    }
+
+
 async def run_rubric_check(submission_id: str, rubric: str = "tb") -> None:
     """`harbor check`: an evaluator agent reads the whole task and scores it
     against a rubric -- the vendored Terminal-Bench rubric
@@ -4154,52 +4205,14 @@ async def run_rubric_check(submission_id: str, rubric: str = "tb") -> None:
         run.logs = None
         run.started_at = datetime.now(UTC)
         db.commit()
+        _drop_second_opinion(db, submission_id, second_opinion.RUBRIC_CHECK)
 
-        check_root = settings.storage_dir / "submissions" / submission_id / "runs" / "rubric_check"
-        outcome = await harbor_runner.run_check(
-            Path(submission.extracted_path),
-            check_root,
-            f"check-{uuid.uuid4().hex[:8]}",
-            AGENT,
-            (llm_factory.stage_model() or settings.check_model),
-            # the outer limit must outlast the agent's own, or it kills a run still inside its time
-            max(settings.check_timeout_sec,
-                settings.check_agent_timeout_sec + _agent_setup_timeout_sec(AGENT) + 600),
-            rubric_path=_TB_CHECK_RUBRIC if rubric == "tb" else None,
-            agent_setup_timeout_sec=_agent_setup_timeout_sec(AGENT),
-            agent_kwargs=_evaluator_kwargs(settings.check_reasoning_effort),
-            agent_timeout_sec=settings.check_agent_timeout_sec,
+        doc = await _rubric_check_doc(
+            db, submission, (llm_factory.stage_model() or settings.check_model),
+            settings.check_reasoning_effort, rubric, "rubric_check", "",
         )
-        if outcome.cost_usd is not None:
-            budget.record(
-                db, submission_id, "rubric_check", (llm_factory.stage_model() or settings.check_model),
-                outcome.cost_usd, None, None, None,
-                agent=AGENT,
-                reasoning_effort=settings.check_reasoning_effort,
-                detail=f"harbor check, {rubric or 'default'} rubric",
-            )
-
-        results = (outcome.report or {}).get("results") or []
-        info = vendor_info.rubric_info() if rubric == "tb" else None
-        schema_note = toml_format.known_fields_note(Path(submission.extracted_path)) if rubric == "tb" else None
-        run.logs = json.dumps(
-            {
-                "agent": AGENT,
-                "model": (llm_factory.stage_model() or settings.check_model),
-                "cost_usd": outcome.cost_usd,
-                "error": outcome.error,
-                "results": results,
-                "rubric": rubric,
-                "rubric_info": info,
-                # Harbor ignores the rubric's `severity`, so a failed warning-level criterion
-                # is moved to `warnings` here: shown, never blocking.
-                "summary": vendor_info.rubric_summary(
-                    results, info["warning_criteria"] if info else [],
-                    {"task_toml_schema": schema_note} if schema_note else None,
-                ),
-            }
-        )
-        has_checks = any(r.get("checks") for r in results)
+        run.logs = json.dumps(doc)
+        has_checks = second_opinion.rubric_scored(doc)
         run.status = "passed" if has_checks else "failed"
         run.reward = 1 if has_checks else None
         run.finished_at = datetime.now(UTC)
@@ -4209,6 +4222,51 @@ async def run_rubric_check(submission_id: str, rubric: str = "tb") -> None:
         run.status = "failed"
         run.reward = None
         run.logs = json.dumps({"error": traceback.format_exc(), "results": []})
+        run.finished_at = datetime.now(UTC)
+        db.commit()
+    finally:
+        db.close()
+
+
+async def run_rubric_check_second_opinion(submission_id: str, model: str, effort: str | None = None) -> None:
+    """Rubric Check again, whole, on another (stronger) Anthropic model after the first run scored nothing or failed
+    a blocking criterion: `harbor check` with Terminus-2 on `anthropic/<model>` and the first run's rubric. Stored as
+    its own result (kind rubric_check_second_opinion); once it has scored criteria, its scores decide what the card
+    shows (submission_service). Never changes the first run. `logs` is the same JSON as Rubric Check's plus
+    `agreement` ({both, first_only, second_only, first_scored}: blocking criteria by name)."""
+    db = SessionLocal()
+    try:
+        submission = db.get(Submission, submission_id)
+        if submission is None or submission.extracted_path is None:
+            return
+        first = db.query(Run).filter_by(submission_id=submission_id, kind="rubric_check", run_index=0).one_or_none()
+        first_doc = second_opinion.read_doc(first.logs if first else None) or {}
+        rubric = first_doc.get("rubric") if first_doc.get("rubric") in RUBRICS else "tb"
+        run = _get_or_create_run(db, submission_id, second_opinion.RUBRIC_CHECK, 0)
+        run.status = "running"
+        run.reward = None
+        run.logs = None
+        run.started_at = datetime.now(UTC)
+        db.commit()
+
+        used_effort = _second_opinion_effort(model, effort) or ""
+        try:
+            doc = await _rubric_check_doc(
+                db, submission, f"anthropic/{model}", used_effort, rubric,
+                "rubric_check_second_opinion", ", second opinion",
+            )
+        except Exception:  # noqa: BLE001 - a failed second opinion leaves the first result standing
+            run.status, run.reward = "failed", None
+            run.logs = json.dumps({"model": model, "error": traceback.format_exc()[-1500:], "results": []})
+            run.finished_at = datetime.now(UTC)
+            db.commit()
+            return
+        doc["model"] = model
+        doc["agreement"] = second_opinion.rubric_agreement(first_doc, doc)
+        scored = second_opinion.rubric_scored(doc)
+        run.status = "passed" if scored else "failed"
+        run.reward = 1 if scored else None
+        run.logs = json.dumps(doc)
         run.finished_at = datetime.now(UTC)
         db.commit()
     finally:

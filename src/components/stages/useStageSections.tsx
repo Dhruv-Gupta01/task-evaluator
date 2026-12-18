@@ -1237,8 +1237,27 @@ export function useStageSections(id: string, data: Submission | undefined, inval
           </div>
         </>
       ),
+      notices: (
+        <>
+          <SecondOpinionPanel
+            id={id}
+            kind="rubric_check"
+            status={data.rubric_check.status}
+            firstStatus={data.rubric_check.first_status}
+            decidedBy={data.rubric_check.decided_by}
+            second={data.rubric_check.second_opinion}
+            needsOpinion={data.rubric_check.needs_second_opinion}
+            onChange={invalidate}
+          />
+        </>
+      ),
       report: (
         <>
+          {data.rubric_check.decided_by && (
+            <div className="text-xs font-medium text-muted-foreground">
+              First evaluator&apos;s result
+            </div>
+          )}
           <RubricCheckView logs={data.rubric_check.logs} />
         </>
       ),

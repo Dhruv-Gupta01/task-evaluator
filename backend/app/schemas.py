@@ -528,9 +528,17 @@ class RubricCheckResult(BaseModel):
     explanation}) and a `summary`. A large environment/ (e.g. vendored
     dependencies) can make Harbor's own launcher fail with an OS
     argument-length error; that shows up in `error`, not as a real quality
-    verdict."""
+    verdict. A second opinion (`harbor check` again on a stronger Anthropic model, offered when the first run scored
+    nothing or failed a blocking criterion, `needs_second_opinion`) decides what the card shows once it has scored
+    criteria: `status` is then its status, `decided_by` names its model and `first_status` is the first run's;
+    `logs` are always the first run's, `second_opinion` the stored second run (same JSON plus `agreement`) with its
+    own `status`."""
     status: StageStatus
     logs: str | None = None
+    first_status: StageStatus | None = None
+    decided_by: str | None = None
+    second_opinion: dict | None = None
+    needs_second_opinion: bool = False
 
 
 class ChecksumInfo(BaseModel):

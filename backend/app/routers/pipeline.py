@@ -113,6 +113,10 @@ def card_verdict(db: Session, sid: str, key: str, schema=None) -> tuple[str, str
         )
     if key == "tb_static_checks":
         return pipeline.tb_verdict(logs)
+    if key == "rubric_check":
+        return pipeline.FAILED, (
+            "the evaluator scored nothing (it wrote no result file): run a second opinion on a stronger model"
+        )
     if key in ("leakage_scan", "answer_exposure"):
         rows = _rows(db, sid, key)
         if rows and rows[0].reward is not None:
@@ -300,6 +304,32 @@ def _mark(doc: dict, key: str, state: str, reason: str | None = None) -> None:
     entry["state"], entry["reason"] = state, reason
 
 
+def _not_from_card(entry: dict) -> bool:
+    """True for a state the run itself decided (the stage could not start, was skipped, or was continued past),
+    which the card cannot tell: it is kept as the run saved it."""
+    reason = entry.get("reason") or ""
+    return entry.get("state") == pipeline.OVERRIDDEN or reason.startswith(("could not start", "skipped"))
+
+
+def _refresh_finished(db: Session, sid: str, doc: dict, keys: list[str], schema=None) -> bool:
+    """Re-read the cards of finished stages (passed, amber, red) while the run goes on, so a red card cleared by a
+    second opinion or a re-run turns green at once (and a stage waiting for it can start), and one whose second
+    opinion is running shows running. True when any entry changed. Timestamps are left as the run saved them."""
+    changed = False
+    for key in keys:
+        entry = doc["stages"].get(key) or {}
+        if entry.get("state") not in (pipeline.PASSED, pipeline.AMBER, pipeline.FAILED) or _not_from_card(entry):
+            continue
+        state, reason = card_verdict(db, sid, key, schema)
+        if state == pipeline.NOT_RUN:
+            continue
+        reason = reason if state in (pipeline.AMBER, pipeline.FAILED) else None
+        if (state, reason) != (entry.get("state"), entry.get("reason")):
+            entry["state"], entry["reason"] = state, reason
+            changed = True
+    return changed
+
+
 async def _start(db: Session, sid: str, doc: dict, key: str, options: dict) -> None:
     _mark(doc, key, pipeline.RUNNING)
     _save(db, sid, doc)
@@ -380,6 +410,8 @@ async def run_pipeline(sid: str, resume: bool) -> None:
                     keys.append("ai_judge_review")
                     _mark(doc, "ai_judge_review", pipeline.WAITING)
                     waiting.append("ai_judge_review")
+                db.expire_all()
+                _refresh_finished(db, sid, doc, keys, submission_service.to_schema(db.get(Submission, sid)))
                 running = [k for k in keys if doc["stages"][k]["state"] == pipeline.RUNNING]
                 for key in running:
                     state, reason = card_verdict(db, sid, key)
@@ -454,8 +486,12 @@ def _view(db: Session, sid: str) -> dict:
         """What the last run saved for this stage. Once the run is over the card is what counts (a re-run or a
         second opinion changes it); only an override, or why a stage could not start, is known to the run alone."""
         entry = (doc or {}).get("stages", {}).get(key)
-        if entry is None or run_state == "running" or entry["state"] == pipeline.OVERRIDDEN:
+        if entry is None or entry["state"] == pipeline.OVERRIDDEN:
             return entry
+        if run_state == "running" and (
+            entry["state"] not in (pipeline.PASSED, pipeline.AMBER, pipeline.FAILED) or _not_from_card(entry)
+        ):
+            return entry  # waiting or running: the run loop keeps these up to date
         now, reason = card_verdict(db, sid, key, schema)
         if now == pipeline.NOT_RUN and entry["state"] in (pipeline.WAITING, pipeline.FAILED, pipeline.SKIPPED):
             return entry

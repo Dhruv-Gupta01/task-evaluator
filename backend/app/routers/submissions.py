@@ -300,7 +300,13 @@ def _second_opinion_checks(
     if submission.extracted_path is None:
         raise HTTPException(status_code=400, detail="validate the submission first (files must be extracted)")
     first = db.query(Run).filter_by(submission_id=submission_id, kind=stage, run_index=0).one_or_none()
-    if first is None or first.status != "failed":
+    if stage == "rubric_check":
+        if first is None or not second_opinion.rubric_needs_opinion(first.status, second_opinion.read_doc(first.logs)):
+            raise HTTPException(
+                status_code=400,
+                detail="a second opinion is for a Rubric Check that scored nothing or failed a blocking criterion",
+            )
+    elif first is None or first.status != "failed":
         raise HTTPException(
             status_code=400,
             detail="a second opinion is for a check that failed: run it first, and ask again if it fails",
@@ -384,6 +390,29 @@ async def trigger_weak_probe_second_opinion(
     await task_queue.submit(
         f"{submission_id}:{second_opinion.WEAK_PROBE}",
         task_runner.run_weak_probe_second_opinion(submission_id, name, None),
+    )
+    return {"status": "started", "model": name}
+
+
+@router.post("/submissions/{submission_id}/rubric-check/second-opinion", status_code=202)
+async def trigger_rubric_check_second_opinion(
+    submission_id: str, model: str | None = None, db: Session = Depends(get_db)
+) -> dict[str, str]:
+    """Run Rubric Check (`harbor check`, the same rubric) again on another Anthropic model (default
+    SECOND_OPINION_MODEL, Sonnet 5.5) after it scored nothing or failed a blocking criterion. Once it has scored
+    criteria, the second model's scores decide what the card shows; the first run stays on record. Costs credits.
+    Asking again replaces the earlier second opinion."""
+    _require_built_submission(submission_id, db)
+    name, _first = _second_opinion_checks(submission_id, "rubric_check", model, db)
+    run = db.query(Run).filter_by(submission_id=submission_id, kind=second_opinion.RUBRIC_CHECK, run_index=0).one_or_none()
+    if run is None:
+        run = Run(submission_id=submission_id, kind=second_opinion.RUBRIC_CHECK, run_index=0)
+        db.add(run)
+    run.status, run.reward, run.logs = "pending", None, None
+    db.commit()
+    await task_queue.submit(
+        f"{submission_id}:{second_opinion.RUBRIC_CHECK}",
+        task_runner.run_rubric_check_second_opinion(submission_id, name, None),
     )
     return {"status": "started", "model": name}
 

@@ -756,10 +756,20 @@ def _regrade_result(run: Run | None) -> RegradeResult:
     return RegradeResult(status=run.status, logs=run.logs)  # type: ignore[arg-type]
 
 
-def _rubric_check_result(run: Run | None) -> RubricCheckResult:
+def _rubric_check_result(run: Run | None, second: Run | None = None) -> RubricCheckResult:
     if run is None:
         return RubricCheckResult(status="not-run", logs=None)
-    return RubricCheckResult(status=run.status, logs=run.logs)  # type: ignore[arg-type]
+    view = _second_view(second)
+    needs = second_opinion.rubric_needs_opinion(run.status, second_opinion.read_doc(run.logs))
+    if needs and second_opinion.rubric_decides(second):
+        # The second model's scores decide what the card shows; the first run stays in `logs`/`first_status`.
+        return RubricCheckResult(
+            status=second.status, logs=run.logs, first_status=run.status,  # type: ignore[arg-type]
+            decided_by=(view or {}).get("model"), second_opinion=view, needs_second_opinion=True,
+        )
+    return RubricCheckResult(  # type: ignore[arg-type]
+        status=run.status, logs=run.logs, second_opinion=view, needs_second_opinion=needs,
+    )
 
 
 def _review_report_result(run: Run | None) -> ReviewReportResult:
@@ -827,7 +837,9 @@ def to_schema(submission: Submission) -> SubmissionSchema:
         review_report=_review_report_result(review_report_run),
         failure_analysis=_failure_analysis_result(_get_run(submission, "failure_analysis")),
         cheat_trial=_cheat_trial_result(submission),
-        rubric_check=_rubric_check_result(_get_run(submission, "rubric_check")),
+        rubric_check=_rubric_check_result(
+            _get_run(submission, "rubric_check"), _get_run(submission, second_opinion.RUBRIC_CHECK)
+        ),
         variant_probe=_variant_probe_result(_get_run(submission, "variant_probe")),
         weak_probe=_weak_probe_result(_get_run(submission, "weak_probe"), _get_run(submission, second_opinion.WEAK_PROBE)),
         edge_cases=_edge_cases_result(_get_run(submission, "edge_cases"), _get_run(submission, second_opinion.EDGE_CASES)),
@@ -1731,7 +1743,13 @@ def build_summary_markdown(
                 else ""
             )
         ),
-        f"- Rubric Check: {_fmt_status(schema.rubric_check.status)}",
+        f"- Rubric Check: {_fmt_status(schema.rubric_check.status)}"
+        + (
+            f" (scored by a second opinion from {schema.rubric_check.decided_by}; the first run "
+            + ("scored nothing)" if schema.rubric_check.first_status == "failed" else "failed blocking criteria)")
+            if schema.rubric_check.decided_by
+            else ""
+        ),
         f"- Cheat Trial: {_fmt_status(schema.cheat_trial.status)}"
         + (f" ({schema.cheat_trial.summary})" if schema.cheat_trial.summary else ""),
         f"- Answer Exposure: {_fmt_status(schema.answer_exposure.status)}"

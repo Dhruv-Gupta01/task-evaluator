@@ -291,7 +291,12 @@ export interface SecondOpinion {
   verdict?: string;
   gaps?: string[];
   first_gap_count?: number;
-  agreement?: { both: string[]; first_only: string[]; second_only: string[] };
+  agreement?: {
+    both: string[];
+    first_only: string[];
+    second_only: string[];
+    first_scored?: boolean; // Rubric Check: blocking criteria by name
+  };
   // Edge cases: only the cases the first model called uncovered are asked again
   rechecked?: {
     case: string;
@@ -314,6 +319,15 @@ export interface SecondOpinion {
   allowed?: number;
   violations?: number;
   unclear?: number;
+  // Rubric Check: the same JSON as the card's own logs (results, summary, rubric, cost_usd)
+  results?: RubricCheckEntry[];
+  summary?: {
+    passed: number;
+    blocking_fails: string[];
+    warnings: string[];
+    not_applicable: number;
+  };
+  cost_usd?: number | null;
 }
 
 export interface PipelineOptions {
@@ -1172,6 +1186,12 @@ export interface VersionChange {
 export interface RubricCheckResult {
   status: StageStatus;
   logs?: string;
+  // A second opinion (harbor check again on a stronger Anthropic model) is offered when the first run scored
+  // nothing or failed a blocking criterion; once it has scored, it decides what the card shows.
+  first_status?: StageStatus | null;
+  decided_by?: string | null;
+  second_opinion?: SecondOpinion | null;
+  needs_second_opinion?: boolean;
 }
 
 export interface RubricCheckEntry {
@@ -1687,6 +1707,13 @@ export const api = {
   weakProbeSecondOpinion: (id: string, model?: string) =>
     fetch(
       `${API_BASE_URL}/submissions/${id}/weak-probe/second-opinion${
+        model ? `?model=${encodeURIComponent(model)}` : ""
+      }`,
+      { method: "POST" },
+    ).then(handle<unknown>),
+  rubricCheckSecondOpinion: (id: string, model?: string) =>
+    fetch(
+      `${API_BASE_URL}/submissions/${id}/rubric-check/second-opinion${
         model ? `?model=${encodeURIComponent(model)}` : ""
       }`,
       { method: "POST" },

@@ -434,3 +434,84 @@ def test_a_stage_left_waiting_by_a_red_card_says_why(world):
     view = go(world, api.start_pipeline)
     waiting = [s for s in view["stages"] if s["state"] == "waiting"]
     assert waiting and all("not started" in (s["reason"] or "") and "Instruction Sufficiency" in s["reason"] for s in waiting)
+
+
+# ---- red cards that change while a run goes on (2026-12-18) ---------------------------------------
+
+def test_a_red_card_cleared_while_its_group_still_runs_lets_the_run_carry_on(world, monkeypatch):
+    """Sufficiency fails at once while the Cheat Trial is still running; a second opinion clears it before the
+    Cheat Trial ends. The run must pick that up and go on to the later groups instead of stopping."""
+    world.outcome["sufficiency"] = ("failed", "the card shows failed")
+    cheat_reads = []
+
+    def card(db, sid, key, schema=None):
+        if key == "cheat_trial" and key in world.started:
+            cheat_reads.append(1)
+            if len(cheat_reads) == 2:
+                world.cards["sufficiency"] = ("passed", None)  # the second opinion cleared it
+            if len(cheat_reads) < 4:
+                return ("running", None)
+        return world.cards.get(key, ("not-run", None))
+
+    monkeypatch.setattr(api, "card_verdict", card)
+    view = go(world, api.start_pipeline)
+    assert view["state"] == "done", view["stop"]
+    assert states(view)["sufficiency"] == "passed"
+    assert "agent_trials" in world.started
+
+
+def test_a_red_card_whose_second_opinion_runs_holds_the_run_until_it_decides(world, monkeypatch):
+    """The second opinion starts while the Cheat Trial runs and is still running when the Cheat Trial ends: the run
+    waits for it instead of stopping at the red card, and goes on once it clears the card."""
+    world.outcome["sufficiency"] = ("failed", "the card shows failed")
+    cheat_reads, opinion_reads = [], []
+
+    def card(db, sid, key, schema=None):
+        if key == "cheat_trial" and key in world.started:
+            cheat_reads.append(1)
+            if len(cheat_reads) == 2:
+                world.cards["sufficiency"] = ("running", None)  # a second opinion was started
+            if len(cheat_reads) < 3:
+                return ("running", None)
+        if key == "sufficiency" and world.cards.get(key, ("",))[0] == "running":
+            opinion_reads.append(1)
+            if len(opinion_reads) > 3:
+                world.cards[key] = ("passed", None)  # it cleared the card
+        return world.cards.get(key, ("not-run", None))
+
+    monkeypatch.setattr(api, "card_verdict", card)
+    view = go(world, api.start_pipeline)
+    assert len(opinion_reads) > 3  # the run kept reading the card after the Cheat Trial had finished
+    assert view["state"] == "done", view["stop"]
+
+
+def _running_doc(world, monkeypatch, stages: dict) -> None:
+    doc = pipeline.new_state(pipeline.DEFAULT_OPTIONS, ["pre_model"])
+    for key, entry in stages.items():
+        doc["stages"][key] = entry
+    with world.factory() as db:
+        api._save(db, "s1", doc)
+    monkeypatch.setattr(api.task_queue, "is_running", lambda key: key == "s1:pipeline")
+
+
+def test_the_view_shows_a_cards_current_state_while_the_run_is_still_going(world, monkeypatch):
+    _running_doc(world, monkeypatch, {
+        "sufficiency": {"state": "failed", "reason": "the card shows failed"},
+        "edge_cases": {"state": "failed", "reason": "the card shows failed"},
+        "rubric_check": {"state": "failed", "reason": "could not start: Build the image first"},
+        "cheat_trial": {"state": "running", "reason": None},
+    })
+    world.cards.update({
+        "sufficiency": ("passed", None),   # cleared by a second opinion
+        "edge_cases": ("running", None),   # its second opinion is running
+        "rubric_check": ("passed", None),  # an older result: the run could not start it, which the card cannot tell
+        "cheat_trial": ("passed", None),   # the run loop, not the view, reads running stages
+    })
+    with world.factory() as db:
+        view = api.get_pipeline("s1", db=db)
+    got = states(view)
+    assert view["state"] == "running"
+    assert got["sufficiency"] == "passed" and got["edge_cases"] == "running"
+    assert got["rubric_check"] == "failed" and got["cheat_trial"] == "running"
+    grouped = {s["key"]: s["state"] for g in view["groups"] for s in g["stages"]}
+    assert grouped["sufficiency"] == "passed"
