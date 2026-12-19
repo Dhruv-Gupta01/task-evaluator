@@ -304,12 +304,12 @@ run"), never hidden. None of these blocks a later stage.
 | `verifier_root_unpack` | 15.4 | root unpacking an agent archive |
 | `verifier_superuser_sql` | 15.5 | superuser statements in an agent-supplied service |
 | `verifier_invocation_differs` | 15.7 | the agent's program run with `-I`/`-S`/`-E`/`-s`/`-P` the instruction neither shows nor explains |
-| `canary_public_only` | 15.14 (fails) | no private canary of its own (a random UUID4 next to the public GUID) |
+| `canary_public_only` | 15.14 (warns) | no private canary of its own (a random UUID4 next to the public GUID) |
 | `rubric_feeds_reward` | 15.16 | rubric files feeding the reward |
 | `verifier_env_path` | 15.21 | a data path taken from the environment |
 | `verifier_no_memory_bound` | 15.22 | agent code run with no memory limit |
 | `verifier_time_budget` | 15.24 | parametrized cases times the per-case timeout over the verifier timeout (info at 80%) |
-| `canary_reused` | 15.26 (fails) | a private GUID also in another task's upload |
+| `canary_reused` | 15.26 (warns) | a private GUID also in another task's upload |
 | `verifier_unbounded_read` | 15.35 | an agent artifact read whole with no size bound |
 
 **Grader probes (section B of the gap analysis)**

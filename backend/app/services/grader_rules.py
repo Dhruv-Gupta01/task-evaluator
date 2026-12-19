@@ -622,7 +622,7 @@ CHECKS = {
     "15.26": ("canary_reused", "Canary GUID reused from another task's upload"),
     "15.35": ("verifier_unbounded_read", "Verifier reads an agent artifact without a size bound"),
 }
-FAIL_RULES: frozenset[str] = frozenset({"15.14", "15.26"})  # the private canary rules fail (2026-12-19, the client's requirement)
+FAIL_RULES: frozenset[str] = frozenset()  # no rule fails; the private canary rules (15.14, 15.26) are warnings again (2026-12-19, the user)
 
 
 def evaluate(ctx: Context) -> dict[str, RuleResult]:
