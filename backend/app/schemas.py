@@ -301,6 +301,13 @@ class StaticChecksResult(BaseModel):
     {fail_count, warn_count, results: [{name, severity, message}], text}."""
     status: StageStatus
     logs: str | None = None
+    # status is the effective one: an approved ruling on a style-only failure makes it pass
+    detected_status: str | None = None
+    style_findings: list[dict] = []
+    only_style_failures: bool = False
+    style_decision: dict | None = None
+    style_decision_stale: bool = False
+    style_history: list[dict] = []
 
 
 class TbStaticChecksResult(BaseModel):

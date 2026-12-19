@@ -17,6 +17,7 @@ from __future__ import annotations
 import ast
 import hashlib
 import json
+import random
 import re
 import shutil
 from collections.abc import Awaitable, Callable
@@ -178,12 +179,16 @@ def damaged_text(text: str, entry: Entry, digest: str) -> str:
     return text
 
 
+SAMPLE_SIZE = 25  # entries proven when a task has more than this many
+
+
 async def run_proof(
     task_root: Path,
     run_oracle: Callable[[Path, int], Awaitable[float | None]],
     work: Path,
     max_runs: int = 60,
     progress: Callable[[dict], None] | None = None,
+    sample: int = SAMPLE_SIZE,
 ) -> dict:
     """Damage one entry at a time and run the reference solution (`run_oracle(copy_root, index)` -> reward).
 
@@ -192,7 +197,14 @@ async def run_proof(
     it tries the must-match digests in turn (same file first). Results per entry: used, not_used, unconfirmed
     (no right answer made it bite), no_result (no reward), not_run (run limit)."""
     entries = find_entries(task_root)
-    results = [{"name": e.name, "file": e.file, "must_match": e.must_match, "result": "not_run", "note": ""} for e in entries]
+    # More entries than `sample`: a random `sample` of them is proven and the rest are left for a person.
+    sampled = {i for i in random.sample(range(len(entries)), sample)} if sample and len(entries) > sample else None
+    results = [
+        {"name": e.name, "file": e.file, "must_match": e.must_match,
+         "result": "not_run" if sampled is None or i in sampled else "not_sampled",
+         "note": "" if sampled is None or i in sampled else "not in the random sample; a person must review it"}
+        for i, e in enumerate(entries)
+    ]
     runs = 0
 
     def report(status: str, verdict: str, note: str = "") -> dict:
@@ -215,6 +227,8 @@ async def run_proof(
             shutil.rmtree(copy_root, ignore_errors=True)
 
     for entry, result in zip(entries, results):
+        if result["result"] == "not_sampled":
+            continue
         if runs >= max_runs:
             result["note"] = f"the limit of {max_runs} runs was reached"
             continue
@@ -246,9 +260,15 @@ async def run_proof(
         if progress:
             progress(report("running", ""))
 
-    states = {r["result"] for r in results}
-    if states == {"used"}:
-        return report("passed", "all_used")
+    states = {r["result"] for r in results if r["result"] != "not_sampled"}
     if "not_used" in states:
         return report("failed", "unused_hash", "The grader does not use at least one stored digest.")
+    if sampled is not None and states == {"used"}:
+        return report(
+            "failed", "sampled",
+            f"{len(sampled)} of {len(entries)} entries, picked at random, were all used by the grader. "
+            "The other entries were not proven: a person must review before the run goes on.",
+        )
+    if states == {"used"}:
+        return report("passed", "all_used")
     return report("failed", "needs_review", "At least one digest could not be proven either way.")

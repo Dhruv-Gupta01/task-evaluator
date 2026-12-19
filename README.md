@@ -179,7 +179,7 @@ agent's steps, Harbor's and the grader's output or the Docker build as they are 
 `/classic/<id>`.
 
 **Run checks.** On the run console, five buttons run the checks group by group: before trials without a
-model, before trials with one, agent trials, after trials without a model (Re-grade, Verifier Soak) and
+model, before trials with one, agent trials, after trials without a model (Re-grade) and
 after trials with one (Failure Analysis, Agent Rubric, Review Report), or all five in order. A group starts
 only when the earlier ones finished with no red card; inside a group checks run side by side up to the
 container limit set on the same panel (saved in `backend/storage/settings.json`, wins over

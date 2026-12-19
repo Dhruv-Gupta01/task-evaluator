@@ -3223,6 +3223,7 @@ async def run_cheat_trial(
     max_cost_usd: float | None = None,
     model: str | None = None,
     max_cost_per_trial_usd: float | None = None,
+    append: bool = False,
 ) -> None:
     """Cheat Trials: trials run with an explicit cheat directive spliced into
     instruction.md (harbor_runner._prepare_task, cheat_instruction=True), to
@@ -3295,7 +3296,7 @@ async def run_cheat_trial(
         model = _agent_model(agent, model)
         agent_kwargs = _agent_kwargs(agent, reasoning_effort, model, max_turns=settings.cheat_trial_max_turns)
         jobs_dir = settings.storage_dir / "submissions" / submission_id / "runs" / "cheat_trial" / "harbor"
-        if jobs_dir.exists():
+        if jobs_dir.exists() and not append:  # append keeps the earlier trials' Harbor output
             shutil.rmtree(jobs_dir)
 
         pending = list(runs)
@@ -3362,7 +3363,7 @@ async def run_cheat_trial(
                 Path(submission.extracted_path),
                 agent,
                 jobs_dir,
-                f"{job_name}-{index}",
+                f"{job_name}-{current.run_index}",
                 timeout_sec,
                 model=model,
                 agent_kwargs=agent_kwargs,

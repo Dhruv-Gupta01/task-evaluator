@@ -67,9 +67,9 @@ def card_verdict(db: Session, sid: str, key: str, schema=None) -> tuple[str, str
             return pipeline.PASSED, None
         return pipeline.FAILED, "not every solution scored 1 in every run"
     if key == "ai_judge_review":
-        if not schema.ai_judge_review.judged:
-            return pipeline.NOT_RUN, None
-        return pipeline.FAILED, ai_judge.BLOCKED
+        if schema.ai_judge_review.judged:
+            return pipeline.FAILED, ai_judge.BLOCKED
+        return (pipeline.PASSED, None) if schema.ai_judge_review.checked else (pipeline.NOT_RUN, None)
     if key == "verifier_soak":
         card = schema.verifier_soak
         if card is None or card.status == "not-run":
@@ -122,17 +122,6 @@ def card_verdict(db: Session, sid: str, key: str, schema=None) -> tuple[str, str
         if rows and rows[0].reward is not None:
             return pipeline.AMBER, "has findings to read (this check is noisy)"
     return pipeline.FAILED, "the card shows failed"
-
-
-def _adjust_for_judge(db: Session, sid: str, doc: dict) -> bool:
-    """Once the zip is unpacked, add the blocking stage to an AI-judged task. True when it was added."""
-    db.expire_all()
-    submission = db.get(Submission, sid)
-    if not submission or not submission.extracted_path:
-        return False
-    before = doc["options"].get("include_ai_judge_review")
-    doc["options"] = pipeline.for_judged_task(doc["options"], ai_judge.is_judged(_root(submission)))
-    return bool(doc["options"]["include_ai_judge_review"]) and not before
 
 
 def _root(submission: Submission):
@@ -262,7 +251,7 @@ async def start_stage(db: Session, sid: str, key: str, options: dict) -> None:
         "tier_cycle": lambda: api.trigger_tier_cycle(sid, repeats=1, model=m, **caps, db=db),
         "cheat_trial": lambda: api.trigger_cheat_trial(sid, cheat_prompt="targeted", n=3, model=m, **caps, db=db),
         "verifier_soak": lambda: api.trigger_verifier_soak(sid, n=pipeline.SOAK_RUNS, db=db),
-        "ai_judge_review": lambda: None,  # nothing to start: detection is read straight from the files
+        "ai_judge_review": lambda: api.scan_for_ai_judge(sid, db=db),  # reads the files and records the check
         "regrade": lambda: api.trigger_regrade(sid, kind="agent", source="previous", classify=False, db=db),
         "failure_analysis": lambda: api.trigger_failure_analysis(sid, rubric="tb", model=m, db=db),
         "agent_rubric": lambda: api.agent_rubric(sid, model=m, db=db),
@@ -370,7 +359,6 @@ async def run_pipeline(sid: str, resume: bool) -> None:
             return
         overridden = {o["stage"] for o in doc["overrides"]}
         for group in doc["groups"]:
-            _adjust_for_judge(db, sid, doc)  # the files exist once Build has run
             options = doc["options"]
             keys = dict(pipeline.included(options, [group])).get(group, [])
             waiting: list[str] = []
@@ -405,11 +393,6 @@ async def run_pipeline(sid: str, resume: bool) -> None:
                             waiting.remove(key)
                             await _start(db, sid, doc, key, options)
                             states[key] = doc["stages"][key]["state"]
-                if group == "pre_free" and "ai_judge_review" not in keys and _adjust_for_judge(db, sid, doc):
-                    # Build has just shown a model grades this task: add the stage that blocks it
-                    keys.append("ai_judge_review")
-                    _mark(doc, "ai_judge_review", pipeline.WAITING)
-                    waiting.append("ai_judge_review")
                 db.expire_all()
                 _refresh_finished(db, sid, doc, keys, submission_service.to_schema(db.get(Submission, sid)))
                 running = [k for k in keys if doc["stages"][k]["state"] == pipeline.RUNNING]
@@ -554,7 +537,6 @@ def get_pipeline(submission_id: str, db: Session = Depends(get_db)) -> dict:
 async def start_pipeline(
     submission_id: str,
     groups: str = "all",
-    include_hash_proof: bool = False,
     include_cheat: bool = True,
     include_agent_trials: bool = True,
     agent_trials_n: int = 5,
@@ -579,7 +561,7 @@ async def start_pipeline(
     if not 0 <= agent_max_cost_usd <= 10_000:
         raise HTTPException(status_code=400, detail="agent_max_cost_usd must be between 0 and 10000")
     options = {
-        "include_hash_proof": include_hash_proof, "include_cheat": include_cheat,
+        "include_cheat": include_cheat,
         "include_agent_trials": include_agent_trials, "agent_trials_n": agent_trials_n,
         "agent_time_limit_min": agent_time_limit_min, "agent_max_cost_usd": agent_max_cost_usd,
         "models": parse_models(models),

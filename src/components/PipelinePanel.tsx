@@ -113,7 +113,6 @@ export function PipelinePanel({ id, onChange }: { id: string; onChange: () => vo
           [
             ["include_cheat", "Cheat tiers and trial"],
             ["include_agent_trials", "Agent Trials"],
-            ["include_hash_proof", "Hash Proof (slow)"],
           ] as const
         ).map(([key, text]) => (
           <label key={key} className="flex items-center gap-1.5">

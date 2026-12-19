@@ -58,6 +58,22 @@ class StaticCheckReport:
 _HEADING_RE = re.compile(r"^\s*#{1,6}\s", re.M)
 _BOLD_RE = re.compile(r"\*\*[^*]+\*\*")
 _BULLET_RE = re.compile(r"^\s*[-*•]\s", re.M)
+# A list is a bullet, a numbered line ("1." "2)" "(3)") or a lettered one ("a)" "(b)").
+_LIST_LINE_RE = re.compile(r"^\s*(?:[-*•]|\(?\d{1,2}[.)]|\(?[a-zA-Z][.)])\s+\S")
+_FENCE_RE = re.compile(r"^\s*(```|~~~)")
+# Above this many words an instruction fails (a person can rule on it, services/instruction_style.py).
+HARD_WORD_CEILING = 500
+
+
+def list_line_numbers(text: str) -> list[int]:
+    """1-based numbers of the lines that start a list item, leaving fenced code blocks out."""
+    found, fenced = [], False
+    for n, line in enumerate(text.splitlines(), 1):
+        if _FENCE_RE.match(line):
+            fenced = not fenced
+        elif not fenced and _LIST_LINE_RE.match(line):
+            found.append(n)
+    return found
 # Deliberately a WARN, not a FAIL — the aegisrank review's own experience was
 # that this flags legitimate scene-setting ("read the dossier first") as
 # often as it flags real solution-leaking sequencing. review_report.py's LLM
@@ -78,7 +94,13 @@ def check_instruction(instruction_path: Path, report: StaticCheckReport) -> None
     paragraphs = [p for p in re.split(r"\n\s*\n", text.strip()) if p.strip()]
     para_count = len(paragraphs)
 
-    if 30 <= word_count <= 250:
+    if word_count > HARD_WORD_CEILING:
+        report.add(
+            "instruction_word_count", "fail",
+            f"{word_count} words, over the {HARD_WORD_CEILING}-word ceiling. Shorten it, or a named "
+            "reviewer can rule on it.",
+        )
+    elif 30 <= word_count <= 250:
         report.add("instruction_word_count", "info", f"{word_count} words (within 30–250).")
     else:
         report.add(
@@ -94,8 +116,14 @@ def check_instruction(instruction_path: Path, report: StaticCheckReport) -> None
             f"{para_count} paragraphs (outside the typical 2–3; consider merging or splitting).",
         )
 
-    if _BULLET_RE.search(text):
-        report.add("instruction_no_bullets", "warn", "Contains bullet-point lines.")
+    list_lines = list_line_numbers(text)
+    if list_lines:
+        shown = ", ".join(str(n) for n in list_lines[:10]) + (" …" if len(list_lines) > 10 else "")
+        report.add(
+            "instruction_no_bullets", "fail",
+            f"Written as a list ({len(list_lines)} bulleted, numbered or lettered lines: {shown}). "
+            "Write it as prose, or a named reviewer can rule on it.",
+        )
     else:
         report.add("instruction_no_bullets", "info", "No bullet points.")
 

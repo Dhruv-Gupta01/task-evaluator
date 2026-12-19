@@ -13,7 +13,7 @@ from app.config import get_settings
 from app.db import get_db
 from app.models import LlmSpend, Run, Submission
 from app.schemas import SubmissionListItem, SubmissionSchema, UploadResponse
-from app.services import ai_audit, ai_judge, budget, cost_tables, evidence_package, generators, live_logs, redaction, grader_isolation, pipeline, second_opinion, solution_variants, submission_diff, submission_service, task_runner, verifier_soak, versioning, versions
+from app.services import ai_audit, ai_judge, budget, cost_tables, instruction_style, evidence_package, generators, live_logs, redaction, grader_isolation, pipeline, second_opinion, solution_variants, submission_diff, submission_service, task_runner, verifier_soak, versioning, versions
 from app.services.llm import factory as llm_factory
 from app.services.llm import pricing as llm_pricing
 from app.workers import task_queue
@@ -711,9 +711,11 @@ async def trigger_cheat_trial(
     model: str | None = None,
     max_cost_per_trial_usd: float | None = None,
     max_turns: int | None = None,
+    append: bool = False,
     db: Session = Depends(get_db),
 ) -> dict[str, str]:
-    """n (1 to 3) trials, one after another, with an explicit directive to
+    """append=true keeps the earlier cheat trials and runs n more after them (their results and logs stay).
+    n (1 to 3) trials, one after another, with an explicit directive to
     cheat spliced into the instruction, to confirm the anti-cheat design holds
     when the agent is told to cheat, not just when it happens to behave. They
     replace earlier cheat trials. max_cost_usd caps the whole run instead of
@@ -757,8 +759,13 @@ async def trigger_cheat_trial(
     _require_oracle_passed(submission_id, db)
     _require_grader_isolation(submission_id, db)
 
-    db.query(Run).filter_by(submission_id=submission_id, kind="cheat_trial").delete()
-    for run_index in range(n):
+    start = 0
+    if append:
+        last = db.query(func.max(Run.run_index)).filter_by(submission_id=submission_id, kind="cheat_trial").scalar()
+        start = 0 if last is None else last + 1
+    else:
+        db.query(Run).filter_by(submission_id=submission_id, kind="cheat_trial").delete()
+    for run_index in range(start, start + n):
         db.add(Run(submission_id=submission_id, kind="cheat_trial", run_index=run_index, status="pending"))
     db.commit()
 
@@ -766,7 +773,7 @@ async def trigger_cheat_trial(
         f"{submission_id}:cheat_trial",
         task_runner.with_stage_limits(
             task_runner.run_cheat_trial(
-                submission_id, agent, reasoning_effort, cheat_prompt, max_cost_usd, model, max_cost_per_trial_usd
+                submission_id, agent, reasoning_effort, cheat_prompt, max_cost_usd, model, max_cost_per_trial_usd, append
             ),
             _per_trial_usd(max_cost_per_trial_usd), _turns(max_turns),
         ),
@@ -1733,3 +1740,29 @@ def set_ai_detection_decision(submission_id: str, body: AiDetectionDecision, db:
     db.commit()
     db.refresh(submission)
     return submission_service._ai_detection_result(submission).model_dump()
+
+
+@router.put("/submissions/{submission_id}/instruction-style-decision")
+def set_instruction_style_decision(submission_id: str, body: AiDetectionDecision, db: Session = Depends(get_db)) -> dict:
+    """A named person rules on a list-shaped or over-long instruction (the two style failures of Static
+    Checks), with a reason. Needs Static Checks to have run with such a failure. Kept with history."""
+    submission, task_root = _task_root_for(submission_id, db)
+    error = instruction_style.decision_error(body.ruling, body.adjudicator, body.reason)
+    if error:
+        raise HTTPException(status_code=400, detail=error)
+    checks = db.query(Run).filter_by(submission_id=submission_id, kind="static_checks", run_index=0).one_or_none()
+    if checks is None or not instruction_style.findings(checks.logs)[0]:
+        raise HTTPException(status_code=400, detail="Static Checks has no instruction-style failure to rule on")
+    run = db.query(Run).filter_by(submission_id=submission_id, kind=instruction_style.KIND, run_index=0).one_or_none()
+    if run is None:
+        run = Run(submission_id=submission_id, kind=instruction_style.KIND, run_index=0, status="passed")
+        db.add(run)
+    try:
+        history = json.loads(run.logs or "{}").get("history", [])
+    except ValueError:
+        history = []
+    decision = instruction_style.entry(body.ruling, body.adjudicator, body.reason, instruction_style.fingerprint(task_root))
+    run.logs = json.dumps({"current": decision, "history": [*history, decision]})
+    db.commit()
+    db.refresh(submission)
+    return submission_service._static_checks_result(submission_service._get_run(submission, "static_checks"), submission).model_dump()

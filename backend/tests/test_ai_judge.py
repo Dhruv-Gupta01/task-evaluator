@@ -100,9 +100,8 @@ def test_a_code_graded_task_passes_once_checked_and_is_never_blocked(world):
 
 def test_run_all_stops_there_and_continue_anyway_cannot_pass_it(world):
     db, _ = world
-    options = pipeline.for_judged_task(pipeline.DEFAULT_OPTIONS, judged=True)
-    assert keys(options).index("ai_judge_review") < keys(options).index("oracle")
-    assert "ai_judge_review" not in keys(pipeline.for_judged_task(pipeline.DEFAULT_OPTIONS, judged=False))
+    options = pipeline.DEFAULT_OPTIONS
+    assert keys(options).index("ai_judge_review") < keys(options).index("oracle")  # on for every task
     doc = pipeline.new_state(options)
     doc["state"], doc["stop"] = "stopped", {"stages": ["ai_judge_review"], "reasons": {}}
     pipeline_api._save(db, "s1", doc, "failed")

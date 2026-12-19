@@ -30,6 +30,7 @@ import { HashProofPanel } from "@/components/HashProofPanel";
 import { EvidenceSetPanel } from "@/components/EvidenceSetPanel";
 import { AgentRubricPanel } from "@/components/AgentRubricPanel";
 import { AiRulingPanel } from "@/components/AiRulingPanel";
+import { InstructionStyleRulingPanel } from "@/components/InstructionStyleRulingPanel";
 import { AiJudgeReviewPanel } from "@/components/AiJudgeReviewPanel";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -149,6 +150,7 @@ export function useStageSections(id: string, data: Submission | undefined, inval
   const [cheatPrompt, setCheatPrompt] = useState<CheatPromptChoice>("default");
   // One clean cheat trial proves little (real cheats upstream needed several tries).
   const [cheatN, setCheatN] = useState("3");
+  const [keepCheat, setKeepCheat] = useState(false);
   const [tier0Repeats, setTier0Repeats] = useState("1");
   const [soakRuns, setSoakRuns] = useState("100");
   const [tier0Harbor, setTier0Harbor] = useState(true);
@@ -391,6 +393,7 @@ export function useStageSections(id: string, data: Submission | undefined, inval
         Number(cheatN),
         Number(cheatCostCap) > 0 ? Number(cheatCostCap) : undefined,
         pickedModel,
+        keepCheat,
       );
     },
     onSuccess: () => {
@@ -520,6 +523,11 @@ export function useStageSections(id: string, data: Submission | undefined, inval
                     checks total
                   </div>
                   <LogPanel logs={report.text} title="Static check findings" />
+                  <InstructionStyleRulingPanel
+                    id={id}
+                    data={data.static_checks}
+                    onChange={invalidate}
+                  />
                 </>
               );
             })()}
@@ -1578,6 +1586,14 @@ export function useStageSections(id: string, data: Submission | undefined, inval
               onChange={(e) => setCheatCostCap(e.target.value)}
               className="w-24"
             />
+            <label className="flex items-center gap-1.5 text-sm text-muted-foreground">
+              <input
+                type="checkbox"
+                checked={keepCheat}
+                onChange={(e) => setKeepCheat(e.target.checked)}
+              />
+              Keep earlier trials
+            </label>
             <RunButton
               label="Run Cheat Trial"
               runningLabel="Running…"

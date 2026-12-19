@@ -8,7 +8,7 @@ from app.config import get_settings
 from sqlalchemy.orm import object_session
 
 from app.models import LlmSpend, Run, Submission
-from app.services import ai_audit, ai_detection, ai_judge, cheat_patterns, cost_tables, ctrf_validation, grader_isolation, image_inventory, network_policy, result_rules, second_opinion, solution_variants, verifier_report, versions, web_use
+from app.services import ai_audit, ai_detection, ai_judge, cheat_patterns, cost_tables, ctrf_validation, grader_isolation, image_inventory, instruction_style, network_policy, result_rules, second_opinion, solution_variants, verifier_report, versions, web_use
 from app.services.harbor_runner import CODEX_BAKE_NOTE_MARKER
 from app.services.task_config import TaskConfig
 from app.services.tier2 import memory as tier2_memory
@@ -555,10 +555,30 @@ def _checksum_info(submission: Submission) -> ChecksumInfo:
     )
 
 
-def _static_checks_result(run: Run | None) -> StaticChecksResult:
+def _static_checks_result(run: Run | None, submission: Submission | None = None) -> StaticChecksResult:
     if run is None:
         return StaticChecksResult(status="not-run", logs=None)
-    return StaticChecksResult(status=run.status, logs=run.logs)  # type: ignore[arg-type]
+    if submission is None or run.status != "failed":
+        return StaticChecksResult(status=run.status, logs=run.logs)  # type: ignore[arg-type]
+    style, other = instruction_style.findings(run.logs)
+    if not style:
+        return StaticChecksResult(status=run.status, logs=run.logs)  # type: ignore[arg-type]
+    stored: dict = {}
+    ruling = _get_run(submission, instruction_style.KIND)
+    if ruling is not None and ruling.logs:
+        try:
+            stored = json.loads(ruling.logs)
+        except ValueError:
+            stored = {}
+    decision = stored.get("current")
+    root = Path(submission.extracted_path) if submission.extracted_path else None
+    current = instruction_style.fingerprint(root) if root and root.is_dir() else None
+    status, stale = instruction_style.effective(run.status, run.logs, decision, current)
+    return StaticChecksResult(
+        status=status, logs=run.logs, detected_status=run.status,  # type: ignore[arg-type]
+        style_findings=style, only_style_failures=not other,
+        style_decision=decision, style_decision_stale=stale, style_history=stored.get("history", []),
+    )
 
 
 def _tb_static_checks_result(run: Run | None) -> TbStaticChecksResult:
@@ -844,7 +864,7 @@ def to_schema(submission: Submission) -> SubmissionSchema:
         weak_probe=_weak_probe_result(_get_run(submission, "weak_probe"), _get_run(submission, second_opinion.WEAK_PROBE)),
         edge_cases=_edge_cases_result(_get_run(submission, "edge_cases"), _get_run(submission, second_opinion.EDGE_CASES)),
         ai_judge_review=_ai_judge_review_result(submission),
-        static_checks=_static_checks_result(_get_run(submission, "static_checks")),
+        static_checks=_static_checks_result(_get_run(submission, "static_checks"), submission),
         tb_static_checks=_tb_static_checks_result(_get_run(submission, "tb_static_checks")),
         grader_isolation=_grader_isolation_result(submission),
         worker_probe=_worker_probe_result(_get_run(submission, "worker_probe")),

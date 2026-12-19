@@ -7,6 +7,8 @@ const VERDICTS: Record<string, string> = {
   all_used: "Passed: the grader uses every stored digest",
   unused_hash: "Failed: the grader does not use at least one stored digest",
   needs_review: "Needs a person: at least one digest could not be proven either way",
+  sampled:
+    "Needs a person: a random sample of the entries was all used, the rest were not proven",
   no_hashes: "Failed: no hashed answer was found under tests/",
   error: "The proof run itself failed",
 };
@@ -16,6 +18,7 @@ const RESULTS: Record<string, string> = {
   unconfirmed: "not confirmed",
   no_result: "no result",
   not_run: "not run",
+  not_sampled: "not in the sample",
 };
 
 export function HashProofPanel({

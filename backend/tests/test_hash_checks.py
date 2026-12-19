@@ -178,3 +178,28 @@ def test_the_run_limit_leaves_the_rest_not_run(tmp_path):
     run, calls = grader("tests/expected.json", lambda d: 0.0)
     out = prove(root, run, tmp_path, max_runs=2)
     assert len(calls) == 2 and out["verdict"] == "needs_review" and list(results_by_name(out).values()).count("not_run") == 1
+
+
+def test_more_entries_than_the_sample_prove_a_random_sample_and_wait_for_a_person(tmp_path):
+    data = {f"a{i}_sha256": h(str(i)) for i in range(8)}
+    root = task(tmp_path / "t", {"tests/expected.json": json.dumps(data)})
+    run, calls = grader("tests/expected.json", lambda d: float(all(d[k] == h(k[1:-7]) for k in d)))
+    out = prove(root, run, tmp_path, sample=3)
+    states = [e["result"] for e in out["entries"]]
+    assert states.count("used") == 3 and states.count("not_sampled") == 5
+    assert len(calls) == 3
+    assert (out["status"], out["verdict"]) == ("failed", "sampled")
+
+
+def test_a_sampled_unused_digest_still_fails_outright(tmp_path):
+    data = {f"a{i}_sha256": h(str(i)) for i in range(6)}
+    root = task(tmp_path / "t", {"tests/expected.json": json.dumps(data)})
+    run, _ = grader("tests/expected.json", lambda d: 1.0)
+    out = prove(root, run, tmp_path, sample=2)
+    assert out["verdict"] == "unused_hash"
+
+
+def test_at_or_under_the_sample_size_everything_is_proven(tmp_path):
+    root = task(tmp_path / "t", {"tests/expected.json": json.dumps({"a_sha256": h("right")})})
+    run, _ = grader("tests/expected.json", lambda d: float(d["a_sha256"] == h("right")))
+    assert prove(root, run, tmp_path, sample=1)["verdict"] == "all_used"

@@ -16,11 +16,11 @@ Decided with the user (2026-12-07, groups and the scheduler 2026-12-08):
 - Tier 0's card itself turns red only on an exploit; when it passes with probes worth reading it is shown amber;
 - running out of model credit is always red, with that reason;
 - Regrade is skipped, not red, when it cannot run (no earlier upload, a shared verifier);
-- the Verifier Soak (no model, about 10 to 15 minutes with 25 grades) runs after the agent trials, so it delays
-  nothing before them. Red only when the same correct answer is not always graded 1; a soak that was skipped or
-  could not reproduce Harbor's grade is amber;
-- an AI-judged task gets the AI Judge Check stage once Build has unpacked it, which is red and cannot be continued
-  past: the task has to change.
+- the AI Judge Check, the Hash Proof and the Verifier Soak are mandatory (2026-12-19, decided with the user, who
+  found them being missed): they are in group 1 for every run, no option switches them off. The AI Judge Check
+  runs right after Build and is red, and cannot be continued past, when a model grades the task; the Hash Proof
+  and the Verifier Soak (no model, 25 grades) wait for the Oracle. The soak is red only when the same correct
+  answer is not always graded 1; one that was skipped or could not reproduce Harbor's grade is amber.
 """
 from __future__ import annotations
 
@@ -71,14 +71,15 @@ STAGES: dict[str, Stage] = {s.key: s for s in (
     Stage("static_checks", "Static Checks", "pre_free", _B, containers=False),
     Stage("tb_static_checks", "TB Static Checks", "pre_free", _B, containers=False),
     Stage("grader_isolation", "Grader Isolation", "pre_free", _B, containers=False),
-    Stage("ai_judge_review", "AI Judge Check", "pre_free", _B, option="include_ai_judge_review", containers=False),
+    Stage("ai_judge_review", "AI Judge Check", "pre_free", _B, containers=False),
     Stage("leakage_scan", "Leakage Scan", "pre_free", _B, containers=False),
     Stage("answer_exposure", "Answer Exposure", "pre_free", _B, containers=False),
     Stage("oracle", "Oracle", "pre_free", _B),
     Stage("worker_probe", "Worker Probe", "pre_free", _B),
     Stage("fresh_build", "Fresh Build", "pre_free", _B),
     Stage("nop", "Nop", "pre_free", ("oracle",)),
-    Stage("hash_proof", "Hash Proof", "pre_free", ("oracle",), option="include_hash_proof"),
+    Stage("hash_proof", "Hash Proof", "pre_free", ("oracle",)),
+    Stage("verifier_soak", "Verifier Soak", "pre_free", ("oracle",)),
     Stage("cpu_load", "Oracle under CPU load", "pre_free", alone=True),
     Stage("ai_detection", "AI Detection", "pre_model", containers=False),
     Stage("rubric_check", "Rubric Check", "pre_model", containers=False),
@@ -92,7 +93,6 @@ STAGES: dict[str, Stage] = {s.key: s for s in (
     Stage("tier_cycle", "Cheat tiers (Tier 0 → 1 → 2 loop)", "tiers", option="include_cheat"),
     Stage("agent_trials", "Agent Trials", "agents", option="include_agent_trials"),
     Stage("regrade", "Regrade", "post_free", skippable=True),
-    Stage("verifier_soak", "Verifier Soak", "post_free"),
     # failure analysis first: the agent rubric's call is awaited by its endpoint
     Stage("failure_analysis", "Failure Analysis", "post_model", containers=False),
     Stage("agent_rubric", "Agent Rubric", "post_model", containers=False),
@@ -100,8 +100,6 @@ STAGES: dict[str, Stage] = {s.key: s for s in (
 )}
 
 DEFAULT_OPTIONS: dict = {
-    "include_hash_proof": False,
-    "include_ai_judge_review": False,  # on when Build shows an AI-judged task, which stops the run there
     "include_cheat": True,
     "include_agent_trials": True,
     "agent_trials_n": 5,
@@ -156,11 +154,6 @@ def stage_on(key: str, options: dict) -> bool:
 
 # Stops that "Continue anyway" cannot pass: the task itself has to change.
 NO_OVERRIDE = ("ai_judge_review",)
-
-
-def for_judged_task(options: dict, judged: bool) -> dict:
-    """The options once the task's files are known: an AI-judged task gets the stage that blocks it."""
-    return {**options, "include_ai_judge_review": judged}
 
 
 def waits_for(key: str, group_keys: list[str]) -> list[str]:

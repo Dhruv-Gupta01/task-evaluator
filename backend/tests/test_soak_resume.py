@@ -121,8 +121,9 @@ def test_old_or_empty_logs_are_not_treated_as_progress():
 
 
 def test_run_all_soaks_last_with_25_and_colours_the_result():
-    # after the agent trials, in the group without a model, and with nothing else waiting for it
-    assert pipeline.SOAK_RUNS == 25 and pipeline.STAGES["verifier_soak"].group == "post_free"
+    # mandatory since 2026-12-19: in group 1 (no model) behind the Oracle, and with nothing else waiting for it
+    assert pipeline.SOAK_RUNS == 25 and pipeline.STAGES["verifier_soak"].group == "pre_free"
+    assert pipeline.STAGES["verifier_soak"].after == ("oracle",)
     assert not any("verifier_soak" in s.after for s in pipeline.STAGES.values())
     verdict = lambda status, **doc: pipeline.soak_verdict(status, json.dumps(doc))[0]
     assert verdict("passed", message="all 25", summary={"verdict": "deterministic"}) == "passed"

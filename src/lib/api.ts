@@ -331,8 +331,6 @@ export interface SecondOpinion {
 }
 
 export interface PipelineOptions {
-  include_hash_proof: boolean;
-  include_ai_judge_review?: boolean; // set by the backend once Build shows an AI-judged task
   include_cheat: boolean;
   include_agent_trials: boolean;
   agent_trials_n: number;
@@ -1226,8 +1224,15 @@ export interface RubricCheck {
 
 // `logs` is JSON (see StaticCheckReport below) once the stage has run.
 export interface StaticChecksResult {
+  // status is the effective one: an approved ruling on a style-only failure makes it pass
   status: StageStatus;
   logs?: string;
+  detected_status?: string | null;
+  style_findings?: { name: string; severity: string; message: string }[];
+  only_style_failures?: boolean;
+  style_decision?: { ruling: string; adjudicator: string; reason: string; at: string } | null;
+  style_decision_stale?: boolean;
+  style_history?: Record<string, unknown>[];
 }
 
 export interface StaticCheckFinding {
@@ -1529,6 +1534,7 @@ export const api = {
     n = 1,
     maxCost?: number,
     model?: string,
+    append = false,
   ) =>
     fetch(
       `${API_BASE_URL}/submissions/${id}/cheat-trial?` +
@@ -1539,6 +1545,7 @@ export const api = {
           `n=${n}`,
           maxCost ? `max_cost_usd=${maxCost}` : "",
           model ? `model=${encodeURIComponent(model)}` : "",
+          append ? "append=true" : "",
         ]
           .filter(Boolean)
           .join("&"),
@@ -1797,6 +1804,15 @@ export const api = {
     body: { ruling: "approved" | "disapproved"; adjudicator: string; reason: string },
   ) =>
     fetch(`${API_BASE_URL}/submissions/${id}/ai-detection-decision`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }).then(handle<unknown>),
+  instructionStyleDecision: (
+    id: string,
+    body: { ruling: "approved" | "disapproved"; adjudicator: string; reason: string },
+  ) =>
+    fetch(`${API_BASE_URL}/submissions/${id}/instruction-style-decision`, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),

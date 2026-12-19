@@ -60,11 +60,18 @@ def test_groups_parse_and_must_follow_each_other():
     assert pipeline.earlier_groups(["tiers"]) == ["pre_free", "pre_model"]
 
 
-def test_the_cpu_load_oracle_runs_alone_and_hash_proof_is_off_by_default():
+def test_the_cpu_load_oracle_runs_alone_and_three_checks_are_mandatory_in_group_one():
     assert pipeline.STAGES["cpu_load"].alone
-    assert "hash_proof" not in keys() and "ai_judge_review" not in keys()
-    assert "verifier_soak" in keys(groups=["post_free"])  # always on, after the trials
-    assert "hash_proof" in keys({**pipeline.DEFAULT_OPTIONS, "include_hash_proof": True})
+    # the AI Judge Check, Hash Proof and Verifier Soak were being missed: no option switches them off, and they are
+    # in the first group, the last two behind the Oracle
+    first = keys(groups=["pre_free"])
+    assert {"ai_judge_review", "hash_proof", "verifier_soak"} <= set(first)
+    assert "verifier_soak" not in keys(groups=["post_free"])
+    assert pipeline.STAGES["ai_judge_review"].after == ("build",)
+    assert pipeline.STAGES["hash_proof"].after == pipeline.STAGES["verifier_soak"].after == ("oracle",)
+    assert all(pipeline.STAGES[k].option is None for k in ("ai_judge_review", "hash_proof", "verifier_soak"))
+    off = keys({**pipeline.DEFAULT_OPTIONS, "include_cheat": False, "include_agent_trials": False}, groups=["pre_free"])
+    assert {"ai_judge_review", "hash_proof", "verifier_soak"} <= set(off)
     off = keys({**pipeline.DEFAULT_OPTIONS, "include_cheat": False, "include_agent_trials": False})
     assert not {"tier_cycle", "cheat_trial", "agent_trials"} & set(off)
     assert "agents" not in [g for g, _ in pipeline.included({**pipeline.DEFAULT_OPTIONS, "include_agent_trials": False})]
@@ -294,7 +301,7 @@ def test_every_stage_can_be_started_with_arguments_the_endpoints_accept(monkeypa
     monkeypatch.setattr(api, "stages_api", Recorder())
     for key in pipeline.STAGES:
         asyncio.run(api.start_stage(None, "s1", key, pipeline.DEFAULT_OPTIONS))
-    assert len(calls) == len(pipeline.STAGES) - 1  # the AI judge review waits for a person and starts nothing
+    assert len(calls) == len(pipeline.STAGES)  # the AI judge check starts too: it records its scan
 
 
 # ---- reading real cards -------------------------------------------------------------------------

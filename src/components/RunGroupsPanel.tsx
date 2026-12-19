@@ -416,7 +416,6 @@ export function RunGroupsPanel({
         <span className="text-xs font-medium uppercase text-muted-foreground">Options</span>
         {(
           [
-            ["include_hash_proof", "Hash Proof (slow)"],
             ["include_cheat", "Cheat tiers and trial"],
             ["include_agent_trials", "Agent Trials"],
           ] as const
