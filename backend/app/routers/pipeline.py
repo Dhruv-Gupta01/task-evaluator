@@ -94,6 +94,8 @@ def card_verdict(db: Session, sid: str, key: str, schema=None) -> tuple[str, str
                 return pipeline.AMBER, why
         if key == "tier0":
             return pipeline.tier0_note(card.logs, task_runner._TIER0_BAD)
+        if not getattr(card, "decided_by", None) and (why := pipeline.nothing_tested(key, getattr(card, "logs", None))):
+            return pipeline.AMBER, why
         return pipeline.PASSED, None
 
     for kind in _RUN_KINDS.get(key, ()):
@@ -438,7 +440,7 @@ async def _launch(db: Session, sid: str, doc: dict, resume: bool) -> None:
 
 
 _AMBER_CARDS = ("ai_detection", "tb_static_checks", "leakage_scan", "answer_exposure", "tier0", "tier1", "tier2", "tier_cycle", "cheat_trial", "agent_trials",
-                "verifier_soak")
+                "verifier_soak", "variant_probe", "weak_probe", "worker_probe")
 
 
 def _amber(db: Session, sid: str) -> dict[str, str]:

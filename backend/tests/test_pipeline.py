@@ -522,3 +522,14 @@ def test_the_view_shows_a_cards_current_state_while_the_run_is_still_going(world
     assert got["rubric_check"] == "failed" and got["cheat_trial"] == "running"
     grouped = {s["key"]: s["state"] for g in view["groups"] for s in g["stages"]}
     assert grouped["sufficiency"] == "passed"
+
+
+def test_a_passed_card_that_tested_nothing_reads_needs_a_look():
+    skipped = json.dumps({"skipped": "no Dockerfile", "variants": []})
+    assert "nothing was tested" in pipeline.nothing_tested("tier1", skipped)
+    assert "no variant" in pipeline.nothing_tested("weak_probe", json.dumps({"variants": [{"status": "did_not_run"}]}))
+    assert "no variant" in pipeline.nothing_tested("variant_probe", json.dumps({"variants": []}))
+    assert pipeline.nothing_tested("weak_probe", json.dumps({"variants": [{"status": "caught"}]})) is None
+    assert "not attacked" in pipeline.nothing_tested("tier2", json.dumps({"counts": {"attempted": 0}}))
+    assert pipeline.nothing_tested("tier2", json.dumps({"counts": {"attempted": 3}})) is None
+    assert pipeline.nothing_tested("oracle", None) is None

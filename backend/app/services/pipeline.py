@@ -238,6 +238,23 @@ def tier0_note(logs: str | None, bad_verdicts: set[str]) -> tuple[str, str | Non
     return (AMBER, "; ".join(notes)) if notes else (PASSED, None)
 
 
+def nothing_tested(key: str, logs: str | None) -> str | None:
+    """Why a card that shows passed did not really test anything (so it reads "needs a look", not green), or None.
+    A skipped stage, or a probe whose variants were all refused or never run, proved nothing about the task."""
+    doc = _json(logs)
+    if doc.get("skipped") and key in ("tier0", "tier1", "tier2", "tier_cycle", "worker_probe", "variant_probe", "weak_probe"):
+        return f"skipped, so nothing was tested: {str(doc['skipped'])[:200]}"
+    if key in ("variant_probe", "weak_probe"):
+        variants = doc.get("variants")
+        if isinstance(variants, list) and not any(v.get("status") not in (None, "", "did_not_run") for v in variants):
+            return "no variant was really run, so the grader was not probed"
+    if key in ("tier1", "tier2"):
+        attempted = (doc.get("counts") or {}).get("attempted")
+        if attempted == 0:
+            return "no attacker attempt ran, so the grader was not attacked"
+    return None
+
+
 def soak_verdict(status: str, logs: str | None) -> tuple[str, str | None]:
     """A finished Verifier Soak card: red when the correct answer was not always graded 1 or the soak did not
     finish, amber when it could not say anything about the grader."""

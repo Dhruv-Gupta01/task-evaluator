@@ -43,7 +43,7 @@ def test_agent_code_run_through_a_worker_is_present(tmp_path):
 def test_agent_code_run_as_root_is_missing_with_evidence_and_a_fix(tmp_path):
     t = _task(tmp_path, RUN_AS_ROOT)
     severity, message = finding(t)
-    assert result_of(t) == "missing" and severity == "warn"
+    assert result_of(t) == "missing" and severity == "fail"
     assert message.startswith("Worker required: YES")
     assert "tests/test_x.py:4" in message
     assert "Worker(...).run(...)" in message and "harbor-rewardkit==0.2.4" in message and "reward.toml" in message

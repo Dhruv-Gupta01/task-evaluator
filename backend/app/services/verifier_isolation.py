@@ -877,7 +877,7 @@ def check_worker_required(t: _Task, report) -> None:
         )
     else:
         report.add(
-            "verifier_worker_required", "warn",
+            "verifier_worker_required", "fail",
             f"Worker required: YES, missing. Agent code runs in the verifier at {where} without: "
             f"{', '.join(a['absent'])}. {_WORKER_FIX} (Heuristic: needs a human to confirm.)",
         )

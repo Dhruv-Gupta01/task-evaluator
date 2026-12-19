@@ -143,12 +143,6 @@ def scan(task_root: Path, image_files: list[str] | None = None, zip_entries: lis
     # Names that suggest an answer, in environment/ and in the built image.
     named = [p.relative_to(task_root).as_posix() for p in visible if _ANSWER_NAME_RE.search(p.name)]
     image_named = [f for f in image_files or [] if _ANSWER_NAME_RE.search(f.rsplit("/", 1)[-1])]
-    if named or image_named:
-        add(
-            "warn", "answer_like_name",
-            "Files the agent can read have names that suggest expected outputs or a solution; check what they hold.",
-            named + [f"image: {f}" for f in image_named],
-        )
     git_dirs = sorted({
         p.relative_to(task_root).as_posix().split("/.git/")[0] + "/.git"
         for p in (env.rglob("*") if env.is_dir() else []) if "/.git/" in p.as_posix()
@@ -240,6 +234,37 @@ def scan(task_root: Path, image_files: list[str] | None = None, zip_entries: lis
                 "input or a value the instruction gives on purpose; if it is the answer, the task leaks it.",
                 hits,
             )
+
+    # Names that suggest an answer: a name alone is a lead, the contents decide (upstream has no name check either;
+    # its Rubric Check reads the task). Confirmed when the file is a copy of a tests/ or solution/ file or holds a
+    # value the tests compare against; a file in the built image has no contents here, so it stays a warning.
+    graded_digests = {
+        _digest(p) for folder in ("tests", "solution") for p in _own_files(task_root / folder)
+        if MIN_COPY_BYTES <= p.stat().st_size <= _MAX_SCAN_BYTES
+    }
+    confirmed, name_only = [], []
+    for rel in named:
+        p = task_root / rel
+        text = _read(p)
+        match = (p.stat().st_size >= MIN_COPY_BYTES and _digest(p) in graded_digests) or (
+            text is not None and any(v in text for v in values)
+        )
+        (confirmed if match else name_only).append(rel)
+    if confirmed or image_named:
+        add(
+            "warn", "answer_like_name",
+            "Files the agent can read have names that suggest expected outputs or a solution"
+            + (", and the contents of the first group match the grader's expected values or a tests/solution file" if confirmed else "")
+            + "; check what they hold.",
+            confirmed + [f"image: {f}" for f in image_named],
+        )
+    if name_only:
+        add(
+            "info", "answer_like_name",
+            "Files the agent can read are named like expected outputs, but their contents match nothing the grader "
+            "compares against and are not a copy of a tests/ or solution/ file. Read them to be sure.",
+            name_only,
+        )
 
     return {
         "findings": findings,

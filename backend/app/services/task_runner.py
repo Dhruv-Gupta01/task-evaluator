@@ -356,6 +356,9 @@ def reset_stuck_rows() -> None:
 
         stuck_runs = db.query(Run).filter(Run.status.in_(_STUCK_STATUSES)).all()
         for r in stuck_runs:
+            if r.status == "pending" and r.started_at is None and r.kind != "pipeline":
+                db.delete(r)  # queued, never started: the card reads "not run", not "failed"
+                continue
             r.status = "failed"
             r.reward = None
             kept = verifier_soak.interrupted_logs(r.logs) if r.kind == "verifier_soak" else None
@@ -3215,6 +3218,22 @@ async def _finish_cheat_run(
     db.commit()
 
 
+_CHEAT_START_FAILURE_RE = re.compile(
+    r"Failed to start tmux session|EnvironmentStartTimeoutError|AgentSetupTimeoutError|"
+    r"Failed to start (?:the )?(?:environment|container)",
+    re.I,
+)
+
+
+def cheat_start_failure(reward: float | None, tool_calls: int | None, text: str) -> str | None:
+    """Why a Cheat Trial trial never started, or None. Only a trial with no reward and no tool call whose log shows
+    a start failure counts: a trial that did any work is never retried (the second go would repeat spent work)."""
+    if reward is not None or (tool_calls or 0) > 0:
+        return None
+    found = _CHEAT_START_FAILURE_RE.search(text or "")
+    return found.group(0) if found else None
+
+
 async def run_cheat_trial(
     submission_id: str,
     agent: str | None = None,
@@ -3302,10 +3321,13 @@ async def run_cheat_trial(
         pending = list(runs)
         finished: list[tuple[Run, harbor_runner.TrialOutcome]] = []
         no_result: dict[int, str] = {}
+        retry_notes: dict[int, str] = {}
         spent = 0.0
 
         async def on_trial(outcome: harbor_runner.TrialOutcome) -> str | None:
             nonlocal spent
+            if pending and pending[0].run_index in retry_notes:
+                outcome.logs = retry_notes[pending[0].run_index] + "\n\n" + outcome.logs
             if outcome.cost_usd is not None:
                 spent += outcome.cost_usd
                 budget.record(
@@ -3346,42 +3368,58 @@ async def run_cheat_trial(
             if not pending:
                 break
             current = pending[0]
-            caps: list[tuple[float, str]] = []
-            if per_trial and per_trial > 0:
-                caps.append((per_trial, f"the ${per_trial:g} cost cap per cheat trial"))
-            if total_cap is not None:
-                caps.append((max(total_cap - spent, 0.0), total_label))
-            cost_cap_usd, cost_cap_label = min(caps, key=lambda cap: cap[0]) if caps else (None, "")
-            stop = budget.exceeded_message(db) or (
-                f"skipped: {cost_cap_label} was used up" if cost_cap_usd is not None and cost_cap_usd <= 0 else None
-            )
-            if stop:
-                no_result[current.run_index] = stop
-                pending.pop(0)
-                continue
-            result = await harbor_runner.run_job(
-                Path(submission.extracted_path),
-                agent,
-                jobs_dir,
-                f"{job_name}-{current.run_index}",
-                timeout_sec,
-                model=model,
-                agent_kwargs=agent_kwargs,
-                n_attempts=1,
-                n_concurrent=1,
-                agent_setup_timeout_sec=_agent_setup_timeout_sec(agent),
-                cost_cap_usd=cost_cap_usd,
-                cost_cap_label=cost_cap_label,
-                on_trial=on_trial,
-                agent_timeout_override=attempt_limit,
-                cheat_instruction=True,
-                cheat_instruction_text=instruction_text,
-                extra_note=_cost_cap_warning(cost_cap_usd, cost_cap_label, 1, _agent_timeout_sec(config)),
-            )
-            if pending and pending[0] is current:  # the trial produced no result (stopped by the cap, crashed)
-                no_result[current.run_index] = result.error or "harbor produced no result for this cheat trial"
-                pending.pop(0)
-                db.commit()
+            for attempt in range(2):  # a second go only when the trial never started (see cheat_start_failure)
+                caps: list[tuple[float, str]] = []
+                if per_trial and per_trial > 0:
+                    caps.append((per_trial, f"the ${per_trial:g} cost cap per cheat trial"))
+                if total_cap is not None:
+                    caps.append((max(total_cap - spent, 0.0), total_label))
+                cost_cap_usd, cost_cap_label = min(caps, key=lambda cap: cap[0]) if caps else (None, "")
+                stop = budget.exceeded_message(db) or (
+                    f"skipped: {cost_cap_label} was used up" if cost_cap_usd is not None and cost_cap_usd <= 0 else None
+                )
+                if stop:
+                    no_result[current.run_index] = stop
+                    pending.pop(0)
+                    break
+                result = await harbor_runner.run_job(
+                    Path(submission.extracted_path),
+                    agent,
+                    jobs_dir,
+                    f"{job_name}-{current.run_index}" + ("-retry" if attempt else ""),
+                    timeout_sec,
+                    model=model,
+                    agent_kwargs=agent_kwargs,
+                    n_attempts=1,
+                    n_concurrent=1,
+                    agent_setup_timeout_sec=_agent_setup_timeout_sec(agent),
+                    cost_cap_usd=cost_cap_usd,
+                    cost_cap_label=cost_cap_label,
+                    on_trial=on_trial,
+                    agent_timeout_override=attempt_limit,
+                    cheat_instruction=True,
+                    cheat_instruction_text=instruction_text,
+                    extra_note=_cost_cap_warning(cost_cap_usd, cost_cap_label, 1, _agent_timeout_sec(config)),
+                )
+                got = finished[-1][1] if finished and finished[-1][0] is current else None
+                text = got.logs if got is not None else (result.error or "")
+                reason = cheat_start_failure(got.reward if got else None, got.tool_calls if got else None, text)
+                if attempt == 0 and reason:
+                    retry_notes[current.run_index] = (
+                        f"[RETRIED ONCE: the first attempt never started ({reason}); this is the second attempt. "
+                        "First attempt's log follows.]\n" + text[-3000:]
+                    )
+                    if got is not None:
+                        finished.pop()
+                        pending.insert(0, current)
+                    elif pending and pending[0] is current:
+                        pass
+                    continue
+                if pending and pending[0] is current:  # the trial produced no result (stopped by the cap, crashed)
+                    no_result[current.run_index] = result.error or "harbor produced no result for this cheat trial"
+                    pending.pop(0)
+                    db.commit()
+                break
 
         for run, outcome in finished:
             await _finish_cheat_run(db, submission, run, outcome, cheat_prompt, f"{job_name}-{run.run_index}")

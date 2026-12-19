@@ -3,8 +3,8 @@
 has a manual ruling here, a check passes or fails, and a task that fails is revised.
 
 Severity (the user's decisions, 2026-11-28): **fail** would be kept for an exact check only, and none of these rules
-fails. 15.14 (a task whose only canary is the public Terminal-Bench GUID) is exact, but every real Terminal-Bench task
-carries only the public GUID (Terminal-Bench's own terminal-bench/canary rule asks for it; the "add a private one" demand came from
+fails. 15.14 (a task whose only canary is the public Terminal-Bench GUID) was a warn because every real Terminal-Bench task
+carries only the public GUID; since 2026-12-19 it and 15.26 (a private GUID reused) **fail**, the client's requirement. Before that: (Terminal-Bench's own terminal-bench/canary rule asks for it; the "add a private one" demand came from
 the post-fixes branch's plan sheet), so it is **warn**. Every heuristic rule is **warn**, and 15.24's "80% of the
 timeout" finding is info.
 Each rule returns a RuleResult (findings plus a note of what it looked at), so a rule that ran and found nothing is
@@ -363,20 +363,30 @@ def canaries(root: Path, max_files: int = 2000) -> dict[str, list[str]]:
     return found
 
 
+_UUID4_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")
+
+
 def rule_public_canary_only(ctx: Context) -> RuleResult:
-    """15.14: the task carries the public canary GUID and no private one of its own (S5a)."""
+    """15.14: the task must carry a private canary of its own (a random UUID4 in the same `harbor-canary GUID` line
+    style) next to the public Terminal-Bench one. The private one is the client's requirement, not upstream's."""
     found = canaries(ctx.root)
     if not found:
         return RuleResult([], "no canary GUID found (TB Static Checks' terminal-bench/canary rule reports a missing canary)")
     findings = []
-    if set(found) == {PUBLIC_CANARY}:
+    private = [g for g in found if g != PUBLIC_CANARY]
+    if not private:
         files = found[PUBLIC_CANARY]
         findings.append(Finding(
             "15.14",
             "Every canary in the task is the public GUID shared by all Terminal-Bench tasks, so this task "
-            "cannot be told apart in a leak. Keep the public GUID and add a private one of your own.",
+            "cannot be told apart in a leak. Keep the public GUID and add a private one of your own: a random UUID4 "
+            "in a `harbor-canary GUID <uuid>` comment, in the same files as the public one, not used by any other task.",
             [f"{len(files)} file(s), e.g. {', '.join(files[:4])}"],
         ))
+    else:
+        bad = [g for g in private if not _UUID4_RE.fullmatch(g)]
+        if bad:
+            findings.append(Finding("15.14", "The private canary must be a random UUID4 (version nibble 4).", bad[:4], key="shape"))
     return RuleResult(findings, f"{len(found)} distinct canary GUID(s)")
 
 
@@ -612,7 +622,7 @@ CHECKS = {
     "15.26": ("canary_reused", "Canary GUID reused from another task's upload"),
     "15.35": ("verifier_unbounded_read", "Verifier reads an agent artifact without a size bound"),
 }
-FAIL_RULES: frozenset[str] = frozenset()  # exact checks that fail; empty since 15.14 was made a warning
+FAIL_RULES: frozenset[str] = frozenset({"15.14", "15.26"})  # the private canary rules fail (2026-12-19, the client's requirement)
 
 
 def evaluate(ctx: Context) -> dict[str, RuleResult]:

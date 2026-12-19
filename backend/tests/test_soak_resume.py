@@ -154,3 +154,15 @@ def test_resume_carries_on_a_half_done_soak_started_from_its_card(monkeypatch, w
     assert started == ["verifier_soak"] and len(world.graded) == 25
     with world.factory() as db:
         assert pipeline.read_state(api._row(db, "s1").logs)["state"] == "done"
+
+
+def test_a_row_queued_but_never_started_is_dropped_on_restart_not_shown_as_failed(world):
+    with world.factory() as db:
+        db.add(Run(submission_id="s1", kind="nop", run_index=0, status="pending"))
+        db.add(Run(submission_id="s1", kind="oracle", run_index=0, status="running",
+                   started_at=datetime.now(UTC)))
+        db.commit()
+    task_runner.reset_stuck_rows()
+    with world.factory() as db:
+        assert db.query(Run).filter_by(kind="nop").count() == 0  # reads "not run"
+        assert db.query(Run).filter_by(kind="oracle").one().status == "failed"  # it did start: interrupted
