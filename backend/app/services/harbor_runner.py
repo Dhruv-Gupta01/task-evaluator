@@ -1022,6 +1022,10 @@ def hung_trial_reason(
 
 
 STALL_MARKER = "agent stalled"
+# OpenAI's refusal of a message over its 10 MiB limit, and the marker the platform's stop reason carries. Terminus-2
+# resends the whole conversation every turn, so once one reply is that large every later call is refused.
+OVERSIZED_ERROR = "string too long. Expected a string with maximum length"
+OVERSIZED_MARKER = "message too large for the model provider"
 STOP_REQUEST_FILE = "STOP_REQUESTED"
 
 
@@ -1084,6 +1088,23 @@ def stalled_trial_reason(trial_dir: Path, limit: int | None = None, window: int 
                 "stopped instead of running on to its time limit. This is a model or harness fault, not a task result."
             )
     return None
+
+
+def oversized_message_reason(trial_dir: Path, repeats: int = 2) -> str | None:
+    """Why a running trial should be stopped because its conversation holds a message the provider refuses, or None:
+    the refusal is in its log `repeats` times (one refusal could be a passing error; a second means every call is
+    being refused). The reason carries OVERSIZED_MARKER so the one automatic retry knows it."""
+    try:
+        n = (trial_dir / "trial.log").read_text(errors="replace").count(OVERSIZED_ERROR)
+    except OSError:
+        return None
+    if n < repeats:
+        return None
+    return (
+        f"stopped: {OVERSIZED_MARKER}: trial {trial_dir.name} has a message over the provider's 10 MiB limit (a "
+        f"runaway model reply), and the provider refused {n} calls in a row, so every later call would be refused "
+        "too. This is a model or harness fault, not a task result."
+    )
 
 
 def _remove_trial_containers(trial_dir: Path) -> int:
@@ -1413,7 +1434,7 @@ async def _run_job(
             if trial_dir in finished:
                 continue
             first_seen.setdefault(trial_dir, loop.time())
-            reason = stalled_trial_reason(trial_dir)
+            reason = stalled_trial_reason(trial_dir) or oversized_message_reason(trial_dir)
             if reason:
                 stop_reason = reason
                 return

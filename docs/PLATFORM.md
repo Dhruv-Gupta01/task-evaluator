@@ -577,10 +577,12 @@ The container limit is set on the same panel and saved in `storage/settings.json
   "hit max_tokens limit" in the trial log and adds, per cut-off reply, the full output limit plus the last recorded
   conversation as cached input, priced from `pricing.py` (with `LONG_CONTEXT` rates above 272k input tokens). It is
   in the trial's cost, the per-run and per-trial cap check, a trial flag and the log's usage line, marked as an
-  estimate; a model with no price or limit keeps the count without dollars. *Reply limit:* OpenAI agent models get
-  `AGENT_MAX_OUTPUT_TOKENS` (default 32000; 0 = the model's own 128k) through Terminus-2's `model_info`, merged into
-  LiteLLM's entry so its prices are kept; at 128k a stuck reply reached 12 MB, over OpenAI's 10 MiB message limit, and
-  every later call in the trial was refused. The Cost card and the evidence summary say the provider's bill covers
+  estimate; a model with no price or limit keeps the count without dollars. *Reply limit:* `AGENT_MAX_OUTPUT_TOKENS`
+  (default 0 = the model's own limit, as upstream) can limit OpenAI agent replies through Terminus-2's `model_info`;
+  it is off because thinking counts as output and normal replies at high effort reached 43k-110k tokens. *Too-long
+  stop:* a stuck reply reached 12 MB within the 128k limit, over OpenAI's 10 MiB message limit, and every later call in
+  the trial was refused; the watchdog now stops a trial once that refusal is in its log twice and it is retried once
+  (also when it finished before the watchdog saw it). The Cost card and the evidence summary say the provider's bill covers
   every submission and machine using the same key. `gpt-6.3-astra` is priced at $8 / $0.40 cached / $40 per M
   ($16 / $0.80 / $60 above 272k), matching LiteLLM and published guides (OpenAI's own page not read). Not covered: multi-step tasks (a `steps/` folder). Harbor records their cost per step
   (`result.json` `step_results[].agent_result`, logs under `<trial>/steps/<name>/agent/`) and leaves the trial-level

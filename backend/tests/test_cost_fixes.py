@@ -1,5 +1,6 @@
 """Cost fixes (2026-12-22): gpt-6.3-astra's published price with its long-context rate, an estimate for replies cut
-off at the output limit (Harbor leaves them out of the cost), and a 32k per-reply limit for OpenAI agent models."""
+off at the output limit (Harbor leaves them out of the cost), an optional per-reply limit for OpenAI agent models (off
+by default), and the stop for a conversation holding a message over the provider's 10 MiB limit."""
 import json
 
 from app.services import harbor_runner, task_runner
@@ -49,10 +50,49 @@ def test_no_cutoff_no_estimate_and_unknown_model_keeps_the_count(tmp_path):
     assert est["count"] == 1 and est["estimated_usd"] is None
 
 
-def test_openai_agents_get_a_reply_limit_others_do_not(monkeypatch):
+def test_the_reply_limit_is_off_by_default():
+    from app.config import Settings
+
+    assert Settings.model_fields["agent_max_output_tokens"].default == 0
+
+
+def test_openai_agents_get_a_reply_limit_only_when_set(monkeypatch):
     monkeypatch.setattr(harbor_runner.get_settings(), "agent_max_output_tokens", 32000)
     kw = task_runner._agent_kwargs("terminus-2", "xhigh", "openai/gpt-6.3-astra")
     assert json.loads(kw["model_info"]) == {"max_output_tokens": 32000}
     assert "model_info" not in task_runner._agent_kwargs("terminus-2", "high", "anthropic/claude-sonnet-5-5")
     monkeypatch.setattr(harbor_runner.get_settings(), "agent_max_output_tokens", 0)
     assert "model_info" not in task_runner._agent_kwargs("terminus-2", "xhigh", "openai/gpt-6.3-astra")
+
+
+OVERSIZED_LINE = (
+    "Unknown Error in LLM interaction: litellm.BadRequestError: OpenAIException - Invalid 'input[23].content': "
+    "string too long. Expected a string with maximum length 10485760, but got a string with length 12735682 instead.\n"
+)
+
+
+def test_a_conversation_the_provider_refuses_is_stopped_after_the_second_refusal(tmp_path):
+    t = trial(tmp_path, OVERSIZED_LINE, [5])
+    assert harbor_runner.oversized_message_reason(t) is None
+    (t / "trial.log").write_text(OVERSIZED_LINE * 2)
+    reason = harbor_runner.oversized_message_reason(t)
+    assert reason and harbor_runner.OVERSIZED_MARKER in reason
+    assert harbor_runner.oversized_message_reason(trial(tmp_path / "ok", "all fine\n", [5])) is None
+
+
+def test_it_is_retried_once_whether_stopped_or_finished_first(tmp_path):
+    from types import SimpleNamespace
+
+    from app.services import infra_marker_scan
+    from app.services.task_runner import infra_retry_reason
+
+    t = trial(tmp_path, OVERSIZED_LINE * 3, [5])
+    stopped = SimpleNamespace(logs=harbor_runner.oversized_message_reason(t), reward=None, verifier_json=None)
+    assert infra_retry_reason(stopped) and infra_marker_scan.scan_trial_logs(stopped.logs)
+    # Finished before the watchdog saw it: Harbor graded it 0 with BadRequestError (never retried by Harbor's policy).
+    policy = {"error_policy": {"known": True, "should_retry": False, "exception_type": "BadRequestError"}}
+    graded = SimpleNamespace(logs=OVERSIZED_LINE, reward=0.0, verifier_json=json.dumps(policy))
+    assert infra_retry_reason(graded)
+    graded.logs = "[C11: auto-retried once for infra noise] original attempt\n" + OVERSIZED_LINE
+    assert infra_retry_reason(graded) is None
+    assert infra_retry_reason(SimpleNamespace(logs=OVERSIZED_LINE, reward=1, verifier_json=None)) is None

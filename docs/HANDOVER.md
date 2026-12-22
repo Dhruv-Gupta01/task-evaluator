@@ -334,8 +334,9 @@ writing.
 - The recorded cost covers one submission on one machine; the provider's bill covers every submission and machine
   using the same key, so compare it with the month total (`GET /budget`) and with your teammates' use. Replies cut off
   at the output limit are not in Harbor's cost and are added as an estimate (each one taken as the full limit), and
-  OpenAI agent models are limited to `AGENT_MAX_OUTPUT_TOKENS` (32000) per reply so a stuck reply stays cheap and
-  under OpenAI's 10 MiB message limit.
+  a trial whose conversation holds a reply over OpenAI's 10 MiB message limit (a stuck model) is stopped and retried
+  once. `AGENT_MAX_OUTPUT_TOKENS` can limit OpenAI replies but is off (0) by default, because a limit cuts off normal
+  long-thinking replies and changes results.
 - `LLM_BUDGET_USD` caps priced LLM use per UTC month (code default $50, `0` is off). The UI can
   lower a run's cap but not raise it past what is left of the month.
 - Only models listed in `backend/app/services/llm/pricing.py` (the GPT-6 family, Claude Fable 5.1, Sonnet 5.5,

@@ -1812,6 +1812,10 @@ def infra_retry_reason(run: Run) -> str | None:
         report = {}
     policy = report.get("error_policy") if isinstance(report, dict) else None
     markers = infra_marker_scan.scan_trial_logs(run.logs)
+    if harbor_runner.OVERSIZED_MARKER in run.logs or harbor_runner.OVERSIZED_ERROR in run.logs:
+        # Harbor grades such a trial (BadRequestError, no valid reward, never retried) on half-done work; a runaway
+        # reply is a model glitch, so one fresh run gives a usable result.
+        return "a model reply grew past the provider's 10 MiB message limit, so every later call was refused"
     if run.reward is None:
         if policy and policy.get("known"):
             if not policy.get("should_retry"):
