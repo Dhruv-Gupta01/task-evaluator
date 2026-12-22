@@ -8,7 +8,7 @@ const VERDICTS: Record<string, string> = {
   unused_hash: "Failed: the grader does not use at least one stored digest",
   needs_review: "Needs a person: at least one digest could not be proven either way",
   sampled:
-    "Needs a person: a random sample of the entries was all used, the rest were not proven",
+    "Passed: a random sample of 25 entries was all used by the grader (the rest are not tested by design)",
   no_hashes: "Failed: no hashed answer was found under tests/",
   error: "The proof run itself failed",
 };

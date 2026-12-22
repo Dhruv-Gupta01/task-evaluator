@@ -548,7 +548,7 @@ The submission page runs the checks in six groups, each with its own button, in 
 
 | Group | Checks (an arrow means "starts after") |
 |---|---|
-| Before trials · no model | Build → Static Checks, TB Static Checks, Grader Isolation, Leakage Scan, Answer Exposure (no container), Oracle, Worker Probe, Fresh Build; Oracle → Nop, Hash Proof (always; a random 25 of the entries when there are more, then a person reviews the rest), Verifier Soak, AI Judge Check (after Build); the CPU-load Oracle last and alone |
+| Before trials · no model | Build → Static Checks, TB Static Checks, Grader Isolation, Leakage Scan, Answer Exposure (no container), Oracle, Worker Probe, Fresh Build; Oracle → Nop, Hash Proof (always; a random 25 of the entries when there are more, and a sample that is all used passes and blocks nothing; the rest are listed as not tested), Verifier Soak, AI Judge Check (after Build); the CPU-load Oracle last and alone |
 | Before trials · model | AI Detection, Rubric Check, Sufficiency (3 runs), Edge Cases (no container); Variant and Weak-Answer probes, Cheat Trial (3, targeted, $10 per trial) |
 | Cheat tiers · loop | One stage, the tier cycle (`POST /submissions/{id}/tiers`): Tier 0, Tier 1 and Tier 2 in rounds; Tier 1's patch starts a new round on the hardened copy, and the loop ends when a round needs no patch (robust), a hit needs a person, or a cost cap is reached. One model and one per-trial cost and turns cap for both agent tiers. Red unless robust; inconclusive is amber. Own group since 2026-12-15 so it starts only after the model checks are clean |
 | Agent trials | Agent Trials (trials, minutes per trial and cost cap set on the panel; cap 0 = no cap for the run, the monthly budget still applies) |

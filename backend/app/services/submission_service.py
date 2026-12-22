@@ -765,7 +765,11 @@ def _hash_proof_result(run: Run | None) -> HashProofResult:
     try:
         detail = json.loads(run.logs) if run.logs else {}
         detail.pop("status", None)
-        return HashProofResult(status=run.status, **detail)  # type: ignore[arg-type]
+        status = run.status
+        if status == "failed" and detail.get("verdict") == "sampled":
+            # Stored before 2026-12-22, when a fully used sample still blocked for review; it passes now.
+            status = "passed"
+        return HashProofResult(status=status, **detail)  # type: ignore[arg-type]
     except (ValueError, TypeError):
         return HashProofResult(status="failed", verdict="error", note="the stored result could not be read")
 
@@ -1577,6 +1581,8 @@ def _hash_proof_line(schema) -> str:
         return "- Hash proof: not run yet" if proof.status == "not-run" else f"- Hash proof: running ({proof.runs} run(s) so far)"
     used = sum(1 for e in proof.entries if e.result == "used")
     head = f"- Hash proof: {'passed' if proof.status == 'passed' else 'FAILED'} ({proof.verdict}), {used} of {proof.total} hashed answers shown to be used"
+    if proof.verdict == "sampled":
+        return head + f" (a random sample; the other {proof.total - used} were not tested) [does not show every answer is hashed; a reviewer confirms]"
     bad = [f"{e.name} ({e.result})" for e in proof.entries if e.result != "used"]
     return head + (f"; not shown: {', '.join(bad[:6])}" if bad else "") + " [does not show every answer is hashed; a reviewer confirms]"
 

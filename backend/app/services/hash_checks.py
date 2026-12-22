@@ -202,7 +202,7 @@ async def run_proof(
     results = [
         {"name": e.name, "file": e.file, "must_match": e.must_match,
          "result": "not_run" if sampled is None or i in sampled else "not_sampled",
-         "note": "" if sampled is None or i in sampled else "not in the random sample; a person must review it"}
+         "note": "" if sampled is None or i in sampled else "not in the random sample, so not tested"}
         for i, e in enumerate(entries)
     ]
     runs = 0
@@ -264,10 +264,12 @@ async def run_proof(
     if "not_used" in states:
         return report("failed", "unused_hash", "The grader does not use at least one stored digest.")
     if sampled is not None and states == {"used"}:
+        # Only SAMPLE_SIZE entries are proven by design (decided with the user, 2026-12-22); a sample that is all
+        # used passes and blocks nothing.
         return report(
-            "failed", "sampled",
+            "passed", "sampled",
             f"{len(sampled)} of {len(entries)} entries, picked at random, were all used by the grader. "
-            "The other entries were not proven: a person must review before the run goes on.",
+            f"Only {len(sampled)} are proven by design; the other {len(entries) - len(sampled)} were not tested.",
         )
     if states == {"used"}:
         return report("passed", "all_used")
