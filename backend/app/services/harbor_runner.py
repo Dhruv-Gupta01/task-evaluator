@@ -476,6 +476,9 @@ def _usage_line(outcome: TrialOutcome) -> str:
     cost = f"${outcome.cost_usd:.4f}" if outcome.cost_usd is not None else "unknown"
     if outcome.n_input_tokens is None:
         return f"cost: {cost} (estimated from the agent's live usage; it reported no final tokens)"
+    cutoffs = (outcome.report or {}).get("cutoff_replies")
+    if cutoffs and cutoffs.get("estimated_usd") is not None:
+        cost += f" (includes about ${cutoffs['estimated_usd']:.2f} estimated for {cutoffs['count']} cut-off reply(ies))"
     return (
         f"input tokens: {outcome.n_input_tokens} (cached: {outcome.n_cache_tokens}), "
         f"output tokens: {outcome.n_output_tokens}, cost: {cost}"
@@ -500,6 +503,56 @@ def _cost_from_tokens(
             output_tokens=output_tokens,
         ),
     )
+
+
+# Terminus-2's log line when a reply hits the output limit. Harbor raises before it adds that call's tokens and cost
+# to the totals, so OpenAI bills a call the trial's cost never shows.
+CUTOFF_MARKER = "hit max_tokens limit"
+
+
+def output_cap(model: str | None) -> int | None:
+    """The per-reply output limit the platform sets for `model` (Terminus-2's model_info): AGENT_MAX_OUTPUT_TOKENS for
+    OpenAI models, else None (the model's own limit). Only OpenAI has the 10 MiB message limit a runaway reply hit."""
+    cap = get_settings().agent_max_output_tokens
+    return cap if cap > 0 and (model or "").startswith("openai/") else None
+
+
+def cutoff_estimate(trial_dir: Path, model: str | None) -> dict | None:
+    """An estimate of what the trial's cut-off replies cost, or None when it had none.
+
+    Each one is taken to have written the whole output limit (a cut-off reply does) and to have sent the last
+    recorded conversation as cached input (a resent conversation is mostly cached). `estimated_usd` is None when the
+    model's price or output limit is unknown, so the count is still shown."""
+    try:
+        count = (trial_dir / "trial.log").read_text(errors="replace").count(CUTOFF_MARKER)
+    except OSError:
+        return None
+    if not count:
+        return None
+    name = (model or "").split("/", 1)[-1]
+    limit = output_cap(model) or pricing.MAX_OUTPUT_TOKENS.get(name)
+    prompt = 0
+    try:
+        steps = json.loads((trial_dir / "agent" / "trajectory.json").read_text()).get("steps") or []
+        prompts = [(s.get("metrics") or {}).get("prompt_tokens") for s in steps]
+        prompt = next((p for p in reversed(prompts) if p), 0)
+    except (OSError, json.JSONDecodeError, AttributeError):
+        pass
+    each = pricing.cost_usd(name, Usage(input_tokens=prompt, cached_tokens=prompt, output_tokens=limit)) if limit else None
+    return {
+        "count": count,
+        "output_limit": limit,
+        "input_tokens_each": prompt,
+        "estimated_usd": round(each * count, 4) if each is not None else None,
+        "note": "estimate: each cut-off reply taken as the full output limit plus the last conversation as cached input",
+    }
+
+
+def _live_total(trial_dir: Path, model: str | None) -> float | None:
+    """The trial's cost so far including its cut-off replies, for the cost cap."""
+    base = _live_cost_from_files(trial_dir, model)
+    extra = (cutoff_estimate(trial_dir, model) or {}).get("estimated_usd") or 0.0
+    return base + extra if base is not None else (extra or None)
 
 
 def _live_cost_from_files(trial_dir: Path, model: str | None) -> float | None:
@@ -882,6 +935,17 @@ def _parse_trial(
         outcome.cost_usd = _live_cost_from_files(trial_dir, model)
     if outcome.cost_usd is None and live_costs:
         outcome.cost_usd = live_costs.get(trial_dir)
+    cutoffs = cutoff_estimate(trial_dir, model)
+    if cutoffs:
+        if cutoffs["estimated_usd"] is not None:
+            outcome.cost_usd = (outcome.cost_usd or 0.0) + cutoffs["estimated_usd"]
+        if outcome.report is not None:
+            outcome.report["cutoff_replies"] = cutoffs
+            outcome.report.setdefault("flags", []).append(
+                f"{cutoffs['count']} reply(ies) hit the output limit; Harbor leaves them out of the cost, so about "
+                + (f"${cutoffs['estimated_usd']:.2f} was added as an estimate" if cutoffs["estimated_usd"] is not None
+                   else "an unknown amount is missing (no price or output limit for this model)")
+            )
 
     # Most useful section last: review_report reads the tail of trial logs.
     sections = [
@@ -1322,7 +1386,9 @@ async def _run_job(
             cost = _live_cost_from_files(trial_dir, model)
             if cost is not None:
                 live_costs[trial_dir] = cost
-                total += cost
+            live = _live_total(trial_dir, model)
+            if live is not None:
+                total += live
         if total >= cost_cap_usd:
             stop_reason = (
                 f"stopped: this run's cost reached about ${total:.2f}, over its "

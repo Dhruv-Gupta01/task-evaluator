@@ -4,15 +4,18 @@ else (e.g. Fireworks) is left untracked rather than recorded at a wrong price.
 
 Cache writes cost more than plain input (25% more for gpt-6-astra) and the API
 reports them separately, so leaving them out under-counts nearly every fresh
-prompt. Not modelled: the higher rates OpenAI applies to requests above 272k
-tokens (the judges send at most about 30k)."""
+prompt. OpenAI bills a whole request at higher rates once its input passes 272k
+tokens; LONG_CONTEXT holds those rates for the models that have them (agent
+trials resend the whole conversation, so long trials cross it)."""
 
 from app.services.llm.base import Usage
 
 PRICES_PER_M: dict[str, tuple[float, float, float, float]] = {
     "gpt-6-astra": (10.0, 1.0, 50.0, 12.5),
-    # ASSUMPTION: gpt-6.3-astra's price was not checked; this copies gpt-6-astra's. Verify before relying on cost caps.
-    "gpt-6.3-astra": (10.0, 1.0, 50.0, 12.5),
+    # gpt-6.3-astra: $8 / $0.40 cached / $40 per M, cache write $10 (30-minute retention), the same as LiteLLM's
+    # cost map and published price guides (Dec 2026; OpenAI's own page was not read). Harbor's trial costs already
+    # use these rates; this entry is the platform's fallback and the cut-off reply estimate.
+    "gpt-6.3-astra": (8.0, 0.40, 40.0, 10.0),
     "gpt-6-sol": (2.0, 0.2, 10.0, 2.5),
     "gpt-6-luna": (0.1, 0.01, 0.5, 0.125),
     # Google paid tier; no cache-write premium, output includes thinking tokens.
@@ -41,6 +44,18 @@ PRICES_PER_M: dict[str, tuple[float, float, float, float]] = {
 }
 
 
+# Rates for a request whose input is over the threshold: (threshold, input, cached, output, cache write) per M.
+LONG_CONTEXT: dict[str, tuple[int, float, float, float, float]] = {
+    "gpt-6.3-astra": (272_000, 16.0, 0.80, 60.0, 20.0),
+}
+
+# Each model's own largest reply in tokens (LiteLLM's cost map), for estimating a reply cut off at that limit.
+MAX_OUTPUT_TOKENS: dict[str, int] = {
+    "gpt-6-astra": 128_000,
+    "gpt-6.3-astra": 128_000,
+}
+
+
 def is_priced(model: str) -> bool:
     return model in PRICES_PER_M
 
@@ -50,6 +65,9 @@ def cost_usd(model: str, usage: Usage) -> float | None:
     if prices is None:
         return None
     input_price, cached_price, output_price, write_price = prices
+    tier = LONG_CONTEXT.get(model)
+    if tier and usage.input_tokens > tier[0]:
+        input_price, cached_price, output_price, write_price = tier[1:]
     uncached = max(usage.input_tokens - usage.cached_tokens - usage.cache_write_tokens, 0)
     return (
         uncached * input_price

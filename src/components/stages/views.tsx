@@ -86,6 +86,12 @@ export function CostCard({ cost }: { cost?: CostTables }) {
           <span className="font-mono text-foreground">{usd(cost.total_usd)}</span>
         </div>
       </div>
+      <div className="text-xs text-muted-foreground">
+        This is this submission on this machine. The provider&apos;s bill (OpenAI, Anthropic,
+        OpenRouter) covers every submission and every machine that uses the same API key, so it can
+        be higher. Replies cut off at the output limit are added as an estimate (see the
+        trial&apos;s log).
+      </div>
       <table className="w-full text-xs">
         <thead>
           <tr className="text-left text-muted-foreground">

@@ -331,6 +331,11 @@ writing.
   number. The Cost cap box on the Agent Trials card overrides it per run, "for the run" or "per
   trial" (the value times N, since the watchdog stops the whole job, not one trial). The code
   default is $5. The author's own `.env` sets it to 0 (off), so check yours.
+- The recorded cost covers one submission on one machine; the provider's bill covers every submission and machine
+  using the same key, so compare it with the month total (`GET /budget`) and with your teammates' use. Replies cut off
+  at the output limit are not in Harbor's cost and are added as an estimate (each one taken as the full limit), and
+  OpenAI agent models are limited to `AGENT_MAX_OUTPUT_TOKENS` (32000) per reply so a stuck reply stays cheap and
+  under OpenAI's 10 MiB message limit.
 - `LLM_BUDGET_USD` caps priced LLM use per UTC month (code default $50, `0` is off). The UI can
   lower a run's cap but not raise it past what is left of the month.
 - Only models listed in `backend/app/services/llm/pricing.py` (the GPT-6 family, Claude Fable 5.1, Sonnet 5.5,

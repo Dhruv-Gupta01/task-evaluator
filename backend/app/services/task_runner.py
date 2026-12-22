@@ -251,7 +251,11 @@ def _agent_kwargs(
         kwargs["reasoning_effort"] = effort
     if agent.startswith("terminus") and llm_factory.needs_responses_api(model, effort):
         kwargs["use_responses_api"] = "true"
+    if agent.startswith("terminus") and (cap := harbor_runner.output_cap(model)):
+        # Merged into LiteLLM's entry for the model, so its prices are kept (checked against LiteLLM's register_model).
+        kwargs["model_info"] = json.dumps({"max_output_tokens": cap})
     return kwargs
+
 
 
 def _evaluator_kwargs(effort: str) -> dict[str, str]:

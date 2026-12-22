@@ -109,6 +109,11 @@ class Settings(BaseSettings):
     second_agent_model: str = "openai/gpt-6-luna"
     cheap_agent_model: str = "anthropic/claude-haiku-5-5"
     agent_reasoning_effort: str = ""  # e.g. low | medium | high; empty = model default
+    # Largest reply an OpenAI agent model may write in one turn (Terminus-2's model_info). A model that gets stuck
+    # repeating characters writes until this limit, and Terminus-2 then resends the cut-off reply with the whole
+    # conversation; at the models' own 128k a reply reached 12 MB, over OpenAI's 10 MiB message limit, and every
+    # later call was refused (rollup-drift-repair, 2026-12). 0 = the model's own limit.
+    agent_max_output_tokens: int = 32000
     # Parallel runs (services/container_slots.py). At most MAX_CONTAINERS task containers run at once across
     # the whole backend: every Harbor job, every Tier 0 probe container and every image build waits for a
     # slot. 1 = the old one-at-a-time behaviour (Docker Desktop on a Mac); 3 suits a 16 GB, 12-thread Linux

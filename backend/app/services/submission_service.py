@@ -1256,6 +1256,8 @@ def cost_table_lines(cost_report: dict) -> list[str]:
     for c in cards:
         lines.append(f"| {c['card']} | {c['calls']} | {_usd(c['cost_usd'])} | {c['share'] * 100:.0f}% |")
     lines.append(f"| **Total** | {sum(c['calls'] for c in cards)} | {_usd(cost_report['total_usd'])} | 100% |")
+    lines += ["", "This is this submission on this machine; the provider's bill covers every submission and machine using the "
+              "same API key. Replies cut off at the output limit are included as an estimate."]
     trials = cost_report.get("by_trial") or []
     if trials:
         lines += ["", "### Cost by trial", "", "| Card | Trial | Calls | Cost (USD) | Of which |", "|---|---|---|---|---|"]

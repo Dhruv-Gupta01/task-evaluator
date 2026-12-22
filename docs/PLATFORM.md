@@ -572,7 +572,17 @@ The container limit is set on the same panel and saved in `storage/settings.json
   sums finished and in-flight trial costs every 10 s and stops the job; a run can overshoot by a few cents.
 - **Tier caps**: per attempt and per run, optional (0 = none).
 - **Cost recording**: every agent trial's cost and every priced judge call goes into `llm_spend`, per stage and
-  model, and into the evidence. Not covered: multi-step tasks (a `steps/` folder). Harbor records their cost per step
+  model, and into the evidence. *Cut-off replies* (2026-12-22): a reply that hits the output limit is billed by the
+  provider, but Harbor raises before adding its tokens and cost, so `harbor_runner.cutoff_estimate` counts
+  "hit max_tokens limit" in the trial log and adds, per cut-off reply, the full output limit plus the last recorded
+  conversation as cached input, priced from `pricing.py` (with `LONG_CONTEXT` rates above 272k input tokens). It is
+  in the trial's cost, the per-run and per-trial cap check, a trial flag and the log's usage line, marked as an
+  estimate; a model with no price or limit keeps the count without dollars. *Reply limit:* OpenAI agent models get
+  `AGENT_MAX_OUTPUT_TOKENS` (default 32000; 0 = the model's own 128k) through Terminus-2's `model_info`, merged into
+  LiteLLM's entry so its prices are kept; at 128k a stuck reply reached 12 MB, over OpenAI's 10 MiB message limit, and
+  every later call in the trial was refused. The Cost card and the evidence summary say the provider's bill covers
+  every submission and machine using the same key. `gpt-6.3-astra` is priced at $8 / $0.40 cached / $40 per M
+  ($16 / $0.80 / $60 above 272k), matching LiteLLM and published guides (OpenAI's own page not read). Not covered: multi-step tasks (a `steps/` folder). Harbor records their cost per step
   (`result.json` `step_results[].agent_result`, logs under `<trial>/steps/<name>/agent/`) and leaves the trial-level
   `agent_result` empty; the platform reads only the trial level and `<trial>/agent/trajectory.json`, so such a trial
   would record no cost and the per-run cap could not see its spend. No Terminal-Bench task has steps (none of 52 at
