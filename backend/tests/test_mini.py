@@ -27,11 +27,11 @@ def t(agent, result, tiebreak=False):
 @pytest.mark.parametrize("trials,expected", [
     ([t(C, "fail"), t(X, "fail")], ("submit", None)),
     ([t(C, "pass"), t(X, "pass")], ("easy", None)),
-    ([t(C, "pass"), t(X, "fail")], (None, C)),  # the agent that passed runs again
-    ([t(C, "fail"), t(X, "pass")], (None, X)),
+    ([t(C, "pass"), t(X, "fail")], (None, 0)),  # the agent that passed runs again
+    ([t(C, "fail"), t(X, "pass")], (None, 1)),
     ([t(C, "pass"), t(X, "fail"), t(C, "pass", True)], ("easy", None)),
     ([t(C, "pass"), t(X, "fail"), t(C, "fail", True)], ("submit", None)),
-    ([t(C, "pass"), t(X, "fail"), t(C, "invalid", True)], (None, C)),
+    ([t(C, "pass"), t(X, "fail"), t(C, "invalid", True)], (None, 0)),
     ([t(C, "fail"), t(X, "invalid")], (None, None)),  # a crash is never counted as a fail
     ([t(C, "fail"), t(X, "running")], (None, None)),
     ([], (None, None)),
@@ -41,8 +41,8 @@ def test_the_decision(trials, expected):
 
 
 def test_only_the_agent_without_a_valid_result_is_repeated():
-    assert mini.missing_agents([t(C, "fail"), t(X, "invalid")]) == [X]
-    assert mini.missing_agents([]) == [C, X]
+    assert mini.missing_slots([t(C, "fail"), t(X, "invalid")]) == [1]
+    assert mini.missing_slots([]) == [0, 1]
 
 
 # ---- the runner -------------------------------------------------------------------------------------
@@ -56,10 +56,11 @@ def world(tmp_path, monkeypatch):
         db.add(Submission(id="s", task_name="t", uploaded_at=datetime.now(UTC), zip_path="x", extracted_path=str(tmp_path)))
         db.add(Run(submission_id="s", kind="mini", run_index=0, status="running", logs=json.dumps(mini.new_state(7))))
         db.commit()
-    w = SimpleNamespace(Session=Session, cards={}, after={}, started=[], agents=[], rewards={})
+    w = SimpleNamespace(Session=Session, cards={}, after={}, started=[], agents=[], rewards={}, second=[], second_says=("failed", "broken"), options=[])
 
     async def start(db, sid, key, options):
         w.started.append(key)
+        w.options.append(options)
         w.cards[key] = w.after.get(key, ("passed", None))
 
     async def agents(sid, n, append, reasoning_effort, agent, model, max_cost_usd, run_index):
@@ -75,6 +76,11 @@ def world(tmp_path, monkeypatch):
     monkeypatch.setattr(api.pipeline_api, "card_verdict", lambda db, sid, key, schema=None: w.cards.get(key, ("not-run", None)))
     monkeypatch.setattr(api.pipeline_api, "start_stage", start)
     monkeypatch.setattr(api.task_runner, "run_agent_trials", agents)
+
+    async def second(sid, model, effort):
+        w.second.append((model, effort))
+        w.cards["sufficiency"] = w.second_says
+    monkeypatch.setattr(api.task_runner, "run_sufficiency_second_opinion", second)
 
     def run():
         asyncio.run(api.run_mini("s"))
@@ -188,7 +194,7 @@ def test_a_failed_sufficiency_names_the_gap(world):
                    logs="Gaps found:\n- [hidden-rule] never said\n- another\n"))
         db.commit()
     reason = world.run()["stop"]["reason"]
-    assert "never said (1 more in the log)" in reason and "second model" in reason and "card shows" not in reason
+    assert "never said (1 more in the log)" in reason and "card shows" not in reason
 
 
 @pytest.mark.parametrize("reward,report,expected", [
@@ -204,3 +210,115 @@ def test_a_trial_carries_only_the_notes_that_matter(world, reward, report, expec
         db.commit()
         notes = api._trials(db, "s", {"trials": [{"agent": C, "run_index": 0, "tiebreak": False}]})[0]["notes"]
     assert len(notes) == len(expected) and all(e in n for e, n in zip(expected, notes))
+
+
+# ---- the picks made on the page ------------------------------------------------------------------------
+
+def set_doc(world, **changes):
+    with world.Session() as db:
+        row = api._row(db, "s")
+        row.logs = json.dumps({**mini.read_state(row.logs), "state": "running", **changes})
+        db.commit()
+
+
+def test_the_defaults_are_the_ones_asked_for():
+    d = api.default_options()
+    assert d["judge"] == {"model": "anthropic/claude-haiku-5-5", "effort": "medium"}
+    assert d["second"] == {"model": "anthropic/claude-sonnet-5-6", "effort": "medium"}
+    assert [(a["agent"], a["model"], a["effort"]) for a in d["agents"]] == [
+        (C, "anthropic/claude-fable-5-2", "max"), (X, "openai/gpt-6.3-astra", "max")]
+
+
+def test_the_second_model_is_asked_only_after_a_failed_first_check_and_decides(world):
+    world.rewards = {C: [0], X: [0]}
+    assert world.run()["state"] == "done" and world.second == []
+    assert world.options[3] == {"models": {"sufficiency": "anthropic/claude-haiku-5-5"}, "efforts": {"sufficiency": "medium"}}
+
+
+def test_a_second_model_that_clears_the_check_lets_the_run_go_on(world):
+    world.after["sufficiency"], world.second_says = ("failed", "x"), ("passed", None)
+    world.rewards = {C: [0], X: [0]}
+    assert world.run()["state"] == "done" and world.second == [("anthropic/claude-sonnet-5-6", "medium")]
+
+
+def test_no_second_opinion_when_it_is_switched_off(world):
+    world.after["sufficiency"] = ("failed", "x")
+    set_doc(world, options={**api.default_options(), "second": None})
+    assert world.run()["state"] == "stopped" and world.second == []
+
+
+def test_another_judge_asks_again_and_the_same_judge_is_reused(world):
+    world.rewards = {C: [0], X: [0]}
+    world.run()
+    world.started.clear()
+    set_doc(world)
+    world.run()
+    assert world.started == []
+    set_doc(world, options={**api.default_options(), "judge": {"model": "openai/gpt-6-sol", "effort": "high"}})
+    world.run()
+    assert world.started == ["sufficiency"] and world.options[-1]["efforts"] == {"sufficiency": "high"}
+
+
+def test_only_the_second_model_is_asked_again_when_it_could_not_answer(world):
+    d = api.default_options()
+    world.cards.update(build=("passed", None), oracle=("passed", None), nop=("passed", None), sufficiency=("failed", "x"))
+    world.second_says, world.rewards = ("passed", None), {C: [0], X: [0]}
+    with world.Session() as db:
+        db.add(Run(submission_id="s", kind="sufficiency", run_index=0, status="failed", reward=0))
+        db.add(Run(submission_id="s", kind="sufficiency_second_opinion", run_index=0, status="failed", reward=None))
+        db.commit()
+    set_doc(world, judged={"first": d["judge"], "second": d["second"]})
+    assert world.run()["state"] == "done" and world.started == [] and len(world.second) == 1
+
+
+def test_changing_one_agent_repeats_only_that_one_and_drops_the_old_extra_run(world):
+    world.rewards = {C: [1, 0], X: [0]}
+    assert len(world.run()["trials"]) == 3
+    world.agents.clear()
+    options = api.default_options()
+    options["agents"][1] = {"agent": "terminus-2", "model": "openai/gpt-6-luna", "effort": "low"}
+    world.rewards = {"terminus-2": [1]}
+    set_doc(world, options=options)
+    doc = world.run()
+    assert [a[:3] for a in world.agents] == [("terminus-2", "openai/gpt-6-luna", "low")]
+    assert [(t["agent"], t["tiebreak"]) for t in doc["trials"]] == [(C, False), ("terminus-2", False)]
+
+
+def test_the_same_harness_can_run_in_both_places(world):
+    options = api.default_options()
+    options["agents"][1] = {"agent": C, "model": "anthropic/claude-sonnet-5-6", "effort": "high"}
+    set_doc(world, options=options)
+    world.rewards = {C: [0, 0]}
+    doc = world.run()
+    assert doc["state"] == "done" and [t["slot"] for t in doc["trials"]] == [0, 1]
+
+
+@pytest.mark.parametrize("change,error", [
+    (lambda o: o["agents"][0].update(model="openai/gpt-6-luna"), "only runs anthropic/"),
+    (lambda o: o["agents"][0].update(agent="gemini-cli"), "harness must be one of"),
+    (lambda o: o["agents"][0].update(effort="huge"), "reasoning must be"),
+    (lambda o: o["judge"].update(model="mistral/x"), "provider one of"),
+    (lambda o: o["judge"].update(model="gemini/x"), "GEMINI_API_KEY"),
+    (lambda o: o["judge"].update(model="openai/gpt-6.3-astra", effort="max"), "xhigh or lower"),
+    (lambda o: o["agents"][1].update(agent="terminus-2", model="openrouter/z-ai/glm-5.3", effort="medium"), "takes only"),
+    (lambda o: o.update(second=None), None),
+])
+def test_a_pick_that_cannot_run_is_refused_before_anything_is_spent(monkeypatch, change, error):
+    for key, value in (("anthropic", "k"), ("openai", "k"), ("gemini", "")):
+        monkeypatch.setattr(get_settings(), f"{key}_api_key", value)
+    options = api.default_options()
+    change(options)
+    found = api.options_error(options)
+    assert (found is None) if error is None else error in found
+
+
+def test_the_judges_reasoning_is_the_one_picked_and_only_for_that_run(monkeypatch):
+    from app.services.llm import factory
+    monkeypatch.setattr(get_settings(), "anthropic_api_key", "k")
+    monkeypatch.setattr(get_settings(), "llm_reasoning_effort", "low")
+
+    async def probe():
+        client = factory.get_llm_client()
+        return client.model, client._reasoning_effort
+    assert asyncio.run(factory.with_stage_model(probe(), "anthropic/claude-sonnet-5-6", "xhigh")) == ("claude-sonnet-5-6", "xhigh")
+    assert factory.judge_effort() == "low"

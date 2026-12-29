@@ -24,6 +24,26 @@ def stage_model() -> str | None:
     return _STAGE_MODEL.get()
 
 
+# The reasoning effort picked with it, in place of LLM_REASONING_EFFORT for that run only.
+_STAGE_EFFORT: ContextVar[str | None] = ContextVar("stage_effort", default=None)
+
+
+def judge_effort() -> str | None:
+    """The reasoning effort the judge calls of this task use."""
+    return _STAGE_EFFORT.get() or get_settings().llm_reasoning_effort or None
+
+
+@contextmanager
+def use_stage_effort(effort: str | None):
+    """Run the block with `effort` for its judge calls (None changes nothing)."""
+    token = _STAGE_EFFORT.set(effort) if effort else None
+    try:
+        yield
+    finally:
+        if token is not None:
+            _STAGE_EFFORT.reset(token)
+
+
 def judge_model_error(model: str) -> str | None:
     """Why `model` cannot be a judge model, or None. Judges call the provider's API directly, so only the
     providers the factory has a client for are accepted."""
@@ -44,9 +64,9 @@ def use_stage_model(model: str | None):
             _STAGE_MODEL.reset(token)
 
 
-async def with_stage_model(coro, model: str | None):
-    """Await `coro` with `model` as its stage model, for a coroutine handed to the task queue."""
-    with use_stage_model(model):
+async def with_stage_model(coro, model: str | None, effort: str | None = None):
+    """Await `coro` with `model` (and `effort`) as its stage model, for a coroutine handed to the task queue."""
+    with use_stage_model(model), use_stage_effort(effort):
         return await coro
 
 
@@ -74,7 +94,7 @@ def get_llm_client() -> LLMClient:
             model=llm_model,
             api_key=settings.anthropic_api_key,
             rate_limiter=rate_limiter,
-            reasoning_effort=settings.llm_reasoning_effort or None,
+            reasoning_effort=effort_for(llm_model, judge_effort()),
             max_output_tokens=settings.llm_max_output_tokens or None,
         )
 
@@ -87,7 +107,7 @@ def get_llm_client() -> LLMClient:
             model=llm_model,
             api_key=settings.openai_api_key,
             rate_limiter=rate_limiter,
-            reasoning_effort=settings.llm_reasoning_effort or None,
+            reasoning_effort=effort_for(llm_model, judge_effort()),
             max_output_tokens=settings.llm_max_output_tokens or None,
         )
 
@@ -113,7 +133,7 @@ def get_llm_client() -> LLMClient:
             api_key=settings.fireworks_api_key,
             rate_limiter=rate_limiter,
             base_url=FIREWORKS_BASE_URL,
-            reasoning_effort=settings.llm_reasoning_effort or None,
+            reasoning_effort=effort_for(llm_model, judge_effort()),
             max_output_tokens=settings.llm_max_output_tokens or None,
         )
 

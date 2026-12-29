@@ -41,7 +41,18 @@ class AnthropicClient(LLMClient):
             # works whatever the installed SDK version declares.
             extra_kwargs["extra_body"] = {"output_config": {"effort": self._reasoning_effort}}
 
-        async def _call():
+        if not self._max_output_tokens and self._reasoning_effort in ("high", "xhigh", "max"):
+            # Thinking counts as output, so 16000 can be used up before the answer starts. A larger cap has to be
+            # streamed (the SDK refuses long non-streaming requests).
+            async def _call():
+                async with self._client.messages.stream(
+                    model=self.model, max_tokens=64000, system=system, messages=anth_messages, **extra_kwargs
+                ) as stream:
+                    return await stream.get_final_message()
+        else:
+            _call = None
+
+        async def _plain_call():
             return await self._client.messages.create(
                 model=self.model,
                 max_tokens=self._max_output_tokens or 16000,  # the API requires a cap; 0 in settings means this
@@ -51,7 +62,7 @@ class AnthropicClient(LLMClient):
             )
 
         resp = await with_backoff(
-            _call, retryable_exceptions=(RateLimitError, *CONNECTION_RETRYABLE_EXCEPTIONS)
+            _call or _plain_call, retryable_exceptions=(RateLimitError, *CONNECTION_RETRYABLE_EXCEPTIONS)
         )
 
         text_parts: list[str] = []

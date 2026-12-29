@@ -8,6 +8,7 @@ import json
 from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
@@ -16,6 +17,7 @@ from app.models import LlmSpend, Run, Submission
 from app.routers import pipeline as pipeline_api
 from app.routers import submissions as stages_api
 from app.services import budget, mini, pipeline, second_opinion, submission_service, task_runner
+from app.services.llm import factory as llm_factory
 from app.workers import task_queue
 
 router = APIRouter()
@@ -38,9 +40,70 @@ def _save(db: Session, sid: str, doc: dict) -> None:
     db.commit()
 
 
-def agent_setup(agent: str) -> tuple[str, str]:
+class Pick(BaseModel):
+    model: str
+    effort: str
+
+
+class AgentPick(Pick):
+    agent: str
+
+
+class Options(BaseModel):
+    """What the page's pickers send. `second` null = no second opinion."""
+    judge: Pick
+    second: Pick | None = None
+    agents: list[AgentPick] = Field(min_length=2, max_length=2)
+
+
+# The models offered per harness and for the judges; any other name the harness or provider knows can be typed.
+MODELS = {
+    "claude-code": ["anthropic/claude-fable-5-2", "anthropic/claude-opus-5-6", "anthropic/claude-sonnet-5-6",
+                    "anthropic/claude-haiku-5-5"],
+    "codex": ["openai/gpt-6.3-astra", "openai/gpt-6-astra", "openai/gpt-6-sol", "openai/gpt-6-luna"],
+}
+MODELS["terminus-2"] = [*MODELS["claude-code"], *MODELS["codex"], "openrouter/z-ai/glm-5.3"]
+JUDGES = ["anthropic/claude-haiku-5-5", "anthropic/claude-sonnet-5-6", "anthropic/claude-opus-5-6",
+          "anthropic/claude-fable-5-2", "openai/gpt-6-luna", "openai/gpt-6-sol", "openai/gpt-6.3-astra"]
+
+
+def default_options() -> dict:
     s = get_settings()
-    return (s.mini_claude_model, s.mini_claude_effort) if agent == "claude-code" else (s.mini_codex_model, s.mini_codex_effort)
+    return {
+        "judge": {"model": s.mini_judge_model, "effort": s.mini_judge_effort},
+        "second": {"model": s.mini_second_model, "effort": s.mini_second_effort},
+        "agents": [
+            {"agent": "claude-code", "model": s.mini_claude_model, "effort": s.mini_claude_effort},
+            {"agent": "codex", "model": s.mini_codex_model, "effort": s.mini_codex_effort},
+        ],
+    }
+
+
+def options_error(options: dict) -> str | None:
+    """Why a run with these picks cannot start, or None. Checked before anything is spent."""
+    judges = [p for p in (options["judge"], options["second"]) if p]
+    for pick in [*judges, *options["agents"]]:
+        if pick["effort"] not in task_runner.REASONING_EFFORTS:
+            return f"reasoning must be one of {', '.join(task_runner.REASONING_EFFORTS)}"
+        if error := task_runner.valid_model_override("", pick["model"]):
+            return error
+        allowed = llm_factory.allowed_efforts(pick["model"])
+        if allowed and pick["effort"] not in allowed:
+            return f"{pick['model']} takes only {', '.join(allowed)} reasoning"
+    for pick in judges:
+        if error := llm_factory.judge_model_error(pick["model"]):
+            return f"Instruction Sufficiency: {error}"
+        if llm_factory.needs_responses_api(pick["model"], pick["effort"]):
+            return f"Instruction Sufficiency: {pick['model']} cannot run at max as a judge, pick xhigh or lower"
+        provider = pick["model"].split("/", 1)[0]
+        if not getattr(get_settings(), f"{provider}_api_key", None):
+            return f"The model '{pick['model']}' needs {provider.upper()}_API_KEY in backend/.env."
+    for pick in options["agents"]:
+        if pick["agent"] not in mini.HARNESSES:
+            return f"the harness must be one of {', '.join(mini.HARNESSES)}"
+        if error := task_runner._agent_config_error(pick["agent"], pick["model"]):
+            return error
+    return None
 
 
 def _trials(db: Session, sid: str, doc: dict) -> list[dict]:
@@ -63,7 +126,7 @@ def _trials(db: Session, sid: str, doc: dict) -> list[dict]:
         if run is not None and run.reward == 1 and (report.get("cheat_patterns") or {}).get("suspicious"):
             notes.append("commands that can fake a pass were seen: read the log before trusting it")
         out.append({
-            **t, "result": submission_service.mini_result(run), "notes": notes, "cost_usd": costs.get(t["run_index"]),
+            **t, "slot": mini.slot_of(t), "label": mini.HARNESSES.get(t["agent"], t["agent"]), "result": submission_service.mini_result(run), "notes": notes, "cost_usd": costs.get(t["run_index"]),
             "started_at": run.started_at.isoformat() if run and run.started_at else None,
             "finished_at": run.finished_at.isoformat() if run and run.finished_at else None,
         })
@@ -83,8 +146,54 @@ async def _wait(db: Session, sid: str, gate: str) -> tuple[str, str | None]:
         await asyncio.sleep(_POLL_SEC)
 
 
-async def _gate(db: Session, sid: str, gate: str) -> tuple[bool, str | None]:
+def _sufficiency_rows(db: Session, sid: str) -> tuple[Run | None, Run | None]:
+    db.expire_all()
+    rows = {r.kind: r for r in db.query(Run).filter(
+        Run.submission_id == sid, Run.kind.in_(("sufficiency", second_opinion.SUFFICIENCY)))}
+    return rows.get("sufficiency"), rows.get(second_opinion.SUFFICIENCY)
+
+
+async def _sufficiency(db: Session, sid: str, doc: dict) -> tuple[bool, str | None]:
+    """The judge picked on the page, then, when it fails the check, the second model, which decides. A result made
+    with the same picks is reused; after a second opinion that never answered only that one is asked again."""
+    judge, second = doc["options"]["judge"], doc["options"]["second"]
+    judged = doc.get("judged")
+    state, reason = await _wait(db, sid, "sufficiency")
+    ok = state in (pipeline.PASSED, pipeline.AMBER)
+    first_row, second_row = _sufficiency_rows(db, sid)
+    decided_by_second = first_row is not None and first_row.status == "failed"
+    if ok and (judged is None or (judged["first"] == judge and (not decided_by_second or second in (None, judged["second"])))):
+        return True, None
+    only_second = (
+        second is not None and decided_by_second and first_row.reward == 0 and judged is not None
+        and judged["first"] == judge and (second_row is None or second_row.reward is None or judged["second"] != second)
+    )
+    if not only_second:
+        doc["judged"] = {"first": judge, "second": None}
+        _save(db, sid, doc)
+        try:
+            await pipeline_api.start_stage(
+                db, sid, "sufficiency",
+                {"models": {"sufficiency": judge["model"]}, "efforts": {"sufficiency": judge["effort"]}},
+            )
+        except HTTPException as error:
+            return False, f"could not start: {error.detail}"
+        state, reason = await _wait(db, sid, "sufficiency")
+        if state in (pipeline.PASSED, pipeline.AMBER):
+            return True, None
+    if second is None:
+        return False, _why(db, sid, "sufficiency", reason)
+    doc["judged"]["second"] = second
+    _save(db, sid, doc)
+    await task_runner.run_sufficiency_second_opinion(sid, second["model"], second["effort"])
+    state, reason = await _wait(db, sid, "sufficiency")
+    return state in (pipeline.PASSED, pipeline.AMBER), _why(db, sid, "sufficiency", reason)
+
+
+async def _gate(db: Session, sid: str, gate: str, doc: dict) -> tuple[bool, str | None]:
     """Reuse a passed gate, otherwise run it. (passed, why not)"""
+    if gate == "sufficiency":
+        return await _sufficiency(db, sid, doc)
     state, reason = await _wait(db, sid, gate)
     if state in (pipeline.PASSED, pipeline.AMBER):
         return True, None
@@ -107,21 +216,26 @@ async def _gate(db: Session, sid: str, gate: str) -> tuple[bool, str | None]:
 def _why(db: Session, sid: str, gate: str, reason: str | None) -> str:
     """The reason a person can act on, in place of the pipeline's "the card shows failed"."""
     if gate == "sufficiency":
-        run = db.query(Run).filter_by(submission_id=sid, kind="sufficiency").first()
-        if gaps := second_opinion.parse_sufficiency_gaps(run.logs if run else None):
+        first, second = _sufficiency_rows(db, sid)
+        answer = second_opinion.read_doc(second.logs) if second else None
+        if answer and answer.get("error"):
+            return f"the second opinion ({answer.get('model')}) could not answer, see the log. Run again asks only that model again."
+        gaps = (answer or {}).get("gaps") or second_opinion.parse_sufficiency_gaps(first.logs if first else None)
+        if gaps:
+            who = f"{answer['model']} failed it too. " if answer else ""
             more = f" ({len(gaps) - 1} more in the log)" if len(gaps) > 1 else ""
-            return f"{gaps[0]}{more}\nIf you disagree, ask a second model under All checks, then run again."
+            return f"{who}{gaps[0]}{more}"
     return reason if reason and not reason.startswith("the card shows") else "open its log for the reason"
 
 
-async def _run_agents(db: Session, sid: str, doc: dict, agents: list[str], tiebreak: bool) -> None:
+async def _run_agents(db: Session, sid: str, doc: dict, slots: list[int], tiebreak: bool) -> None:
     """One trial of each agent, side by side as far as the container limit allows."""
     new = []
-    for agent in agents:
-        model, effort = agent_setup(agent)
+    for slot in slots:
+        pick = doc["options"]["agents"][slot]
         task_runner.add_pending_agent_rows(db, sid, 1)
         index = max(r.run_index for r in db.query(Run).filter_by(submission_id=sid, kind="agent"))
-        new.append({"agent": agent, "model": model, "effort": effort, "run_index": index, "tiebreak": tiebreak})
+        new.append({"slot": slot, **pick, "run_index": index, "tiebreak": tiebreak})
     doc["trials"] += new
     _save(db, sid, doc)
     await asyncio.gather(*(
@@ -138,8 +252,9 @@ async def run_mini(sid: str) -> None:
     doc = None
     try:
         doc = mini.read_state(_row(db, sid).logs)
+        doc["options"] = doc.get("options") or default_options()
         for gate, label in mini.GATES:
-            ok, reason = await _gate(db, sid, gate)
+            ok, reason = await _gate(db, sid, gate, doc)
             if not ok:
                 _stop(doc, gate, f"{label} did not pass: {reason}")
                 _save(db, sid, doc)
@@ -152,23 +267,19 @@ async def run_mini(sid: str) -> None:
             _save(db, sid, doc)
             return
 
-        def keep_valid() -> list[dict]:
-            trials = _trials(db, sid, doc)
-            good = {t["run_index"] for t in trials if t["result"] in (mini.PASS, mini.FAIL)}
-            doc["trials"] = [t for t in doc["trials"] if t["run_index"] in good]
-            return [t for t in trials if t["run_index"] in good]
-
-        trials = keep_valid()  # a restarted run repeats only what gave no result
-        if missing := mini.missing_agents(trials):
+        trials = mini.reusable(_trials(db, sid, doc), doc["options"]["agents"])
+        kept = {t["run_index"] for t in trials}
+        doc["trials"] = [t for t in doc["trials"] if t["run_index"] in kept]
+        if missing := mini.missing_slots(trials):
             await _run_agents(db, sid, doc, missing, tiebreak=False)
         decision, again = mini.decide(_trials(db, sid, doc))
-        if again:
+        if again is not None:
             await _run_agents(db, sid, doc, [again], tiebreak=True)
             decision, _ = mini.decide(_trials(db, sid, doc))
         if decision:
             doc["state"], doc["stop"] = "done", None
         else:
-            bad = [mini.AGENT_LABELS[t["agent"]] for t in _trials(db, sid, doc) if t["result"] == mini.INVALID]
+            bad = [t["label"] for t in _trials(db, sid, doc) if t["result"] == mini.INVALID]
             _stop(doc, "agents", f"{' and '.join(bad)} gave no valid result (see the log). Run again repeats only that.")
         _save(db, sid, doc)
     except asyncio.CancelledError:
@@ -203,39 +314,51 @@ def get_mini(submission_id: str, db: Session = Depends(get_db)) -> dict:
         state, reason = pipeline_api.card_verdict(db, submission_id, gate, schema)
         if state == pipeline.FAILED:
             reason = _why(db, submission_id, gate, reason)
-        gates.append({"key": gate, "label": label, "state": state, "reason": reason})
+        note = None
+        if gate == "sufficiency":
+            second = schema.sufficiency.second_opinion
+            if second and second.get("status") in ("pending", "running"):
+                state, reason, note = "running", None, "asking the second model"
+            elif schema.sufficiency.decided_by and state in (pipeline.PASSED, pipeline.AMBER):
+                note = f"the first judge failed it, {schema.sufficiency.decided_by} cleared it"
+        gates.append({"key": gate, "label": label, "state": state, "reason": reason, "note": note})
     trials = _trials(db, submission_id, doc)
     red = any(g["state"] not in (pipeline.PASSED, pipeline.AMBER) for g in gates)
     return {
         "task_name": submission.task_name, "state": doc["state"], "stop": doc["stop"], "cost_cap": doc["cost_cap"],
         "gates": gates, "trials": trials,
         "decision": None if red or doc["state"] == "running" else mini.decide(trials)[0],
-        "agents": [{"agent": a, "label": label, "model": agent_setup(a)[0], "effort": agent_setup(a)[1],
-                    "problem": task_runner._agent_config_error(a, agent_setup(a)[0])}
-                   for a, label in mini.AGENT_LABELS.items()],
+        # `options` are the last run's picks (the defaults before the first run), so Run again repeats the same run.
+        "options": doc.get("options") or default_options(), "defaults": default_options(),
+        "choices": {
+            "harnesses": [{"key": k, "label": label, "models": MODELS[k]} for k, label in mini.HARNESSES.items()],
+            "judges": JUDGES, "efforts": list(task_runner.REASONING_EFFORTS),
+        },
     }
 
 
 @router.post("/submissions/{submission_id}/mini/start", status_code=202)
 async def start_mini(
-    submission_id: str, max_cost_per_trial_usd: float | None = None, fresh_trials: bool = False,
-    db: Session = Depends(get_db),
+    submission_id: str, options: Options | None = None, max_cost_per_trial_usd: float | None = None,
+    fresh_trials: bool = False, db: Session = Depends(get_db),
 ) -> dict[str, str]:
-    """Runs every gate that has not passed, then the agent runs. A finished valid agent run is reused unless
-    fresh_trials=true. max_cost_per_trial_usd stops one agent run at that cost (none = no cap)."""
+    """Runs every gate that has not passed, then the agent runs. The JSON body holds the page's picks
+    (none = the defaults). A finished valid agent run with the same picks is reused unless fresh_trials=true. max_cost_per_trial_usd stops one agent run at that cost (none = no cap)."""
     _submission(db, submission_id)
     if task_queue.is_running(f"{submission_id}:mini"):
         raise HTTPException(status_code=409, detail="already running")
     if max_cost_per_trial_usd is not None and not 0 <= max_cost_per_trial_usd <= 10_000:
         raise HTTPException(status_code=400, detail="max_cost_per_trial_usd must be between 0 and 10000")
-    for agent in mini.AGENT_LABELS:  # before anything is spent
-        if problem := task_runner._agent_config_error(agent, agent_setup(agent)[0]):
-            raise HTTPException(status_code=400, detail=problem)
+    picked = options.model_dump() if options else default_options()
+    if problem := options_error(picked):
+        raise HTTPException(status_code=400, detail=problem)
     row = _row(db, submission_id)
     old = mini.read_state(row.logs) if row else None
-    doc = mini.new_state(max_cost_per_trial_usd)
-    if old and not fresh_trials:
-        doc["trials"] = old["trials"]
+    doc = mini.new_state(max_cost_per_trial_usd, picked)
+    if old:
+        doc["judged"] = old.get("judged")
+        if not fresh_trials:
+            doc["trials"] = old["trials"]
     _save(db, submission_id, doc)
     await task_queue.submit(f"{submission_id}:mini", run_mini(submission_id))
     return {"status": "started"}
@@ -253,7 +376,7 @@ async def cancel_mini(submission_id: str, db: Session = Depends(get_db)) -> dict
     submission = _submission(db, submission_id)
     if submission.build_status in ("pending", "running"):
         submission.build_status, submission.build_logs = "failed", "stopped by hand"
-    kinds = ("oracle", "nop", "sufficiency", "agent")
+    kinds = ("oracle", "nop", "sufficiency", second_opinion.SUFFICIENCY, "agent")
     for run in db.query(Run).filter(Run.submission_id == submission_id, Run.kind.in_(kinds),
                                     Run.status.in_(("pending", "running"))):
         run.status, run.reward, run.logs, run.finished_at = "failed", None, "stopped by hand", datetime.now(UTC)

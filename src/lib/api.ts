@@ -1458,8 +1458,20 @@ export interface SubmissionListItem {
 }
 
 // The mini version (backend services/mini.py, routers/mini.py).
+export interface MiniPick {
+  model: string; // provider/name
+  effort: string;
+}
+export interface MiniOptions {
+  judge: MiniPick;
+  second: MiniPick | null; // null: no second opinion
+  agents: (MiniPick & { agent: string })[]; // always two
+}
+
 export interface MiniTrial {
+  slot: number;
   agent: string;
+  label: string;
   model: string;
   effort: string;
   run_index: number;
@@ -1476,10 +1488,22 @@ export interface MiniRun {
   state: "not-run" | "running" | "stopped" | "done";
   stop: { gate: string; reason: string } | null;
   cost_cap: number | null;
-  gates: { key: string; label: string; state: string; reason: string | null }[];
+  gates: {
+    key: string;
+    label: string;
+    state: string;
+    reason: string | null;
+    note: string | null;
+  }[];
   trials: MiniTrial[];
   decision: "submit" | "easy" | null;
-  agents: { agent: string; label: string; model: string; effort: string; problem: string | null }[];
+  options: MiniOptions; // the last run's picks, or the defaults
+  defaults: MiniOptions;
+  choices: {
+    harnesses: { key: string; label: string; models: string[] }[];
+    judges: string[];
+    efforts: string[];
+  };
 }
 
 async function handle<T>(res: Response): Promise<T> {
@@ -1493,12 +1517,14 @@ async function handle<T>(res: Response): Promise<T> {
 export const api = {
   getMini: (id: string) => fetch(`${API_BASE_URL}/submissions/${id}/mini`).then(handle<MiniRun>),
   // fresh: run both agents again instead of keeping finished ones. cap: dollars per agent run.
-  startMini: (id: string, fresh: boolean, cap?: number) => {
+  startMini: (id: string, options: MiniOptions, fresh: boolean, cap?: number) => {
     const q = new URLSearchParams({ fresh_trials: String(fresh) });
     if (cap !== undefined) q.set("max_cost_per_trial_usd", String(cap));
-    return fetch(`${API_BASE_URL}/submissions/${id}/mini/start?${q}`, { method: "POST" }).then(
-      handle<{ status: string }>,
-    );
+    return fetch(`${API_BASE_URL}/submissions/${id}/mini/start?${q}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(options),
+    }).then(handle<{ status: string }>);
   },
   cancelMini: (id: string) =>
     fetch(`${API_BASE_URL}/submissions/${id}/mini/cancel`, { method: "POST" }).then(

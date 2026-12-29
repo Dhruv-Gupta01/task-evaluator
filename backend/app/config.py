@@ -114,6 +114,12 @@ class Settings(BaseSettings):
     mini_claude_effort: str = "max"
     mini_codex_model: str = "openai/gpt-6.3-astra"
     mini_codex_effort: str = "max"
+    # What the page has selected for Instruction Sufficiency: the first judge, and the second opinion that runs by
+    # itself when the first one fails the check.
+    mini_judge_model: str = "anthropic/claude-haiku-5-5"
+    mini_judge_effort: str = "medium"
+    mini_second_model: str = "anthropic/claude-sonnet-5-6"
+    mini_second_effort: str = "medium"
     agent_reasoning_effort: str = ""  # e.g. low | medium | high; empty = model default
     # Largest reply an OpenAI agent model may write in one turn (Terminus-2's model_info). A model that gets stuck
     # repeating characters writes until this limit, and Terminus-2 then resends the cut-off reply with the whole
@@ -194,7 +200,7 @@ class Settings(BaseSettings):
     # judge and fixer call the Anthropic API directly, so theirs has no prefix.
     # Second opinion for Instruction Sufficiency and Edge Case Coverage (services/second_opinion.py): a stronger
     # model a person runs on a stage that failed, to clear a false positive of the cheap judge. Anthropic only.
-    second_opinion_model: str = "claude-sonnet-5-5"
+    second_opinion_model: str = "claude-sonnet-5-6"
     second_opinion_reasoning_effort: str = "medium"
     # Tier 1 and Tier 2 attack with Anthropic (the user's decision, 2026-12-10); only the Cheat Trial uses GLM 5.3
     # (cheat_trial_model below).

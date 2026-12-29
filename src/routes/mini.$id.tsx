@@ -7,7 +7,14 @@ import { toast } from "sonner";
 import { LiveBox, LiveLogViewer } from "@/components/console/LiveLog";
 import { LogViewer } from "@/components/console/LogViewer";
 import { ConsoleButton, Spinner, StatusGlyph } from "@/components/console/primitives";
-import { api, type MiniRun, type MiniTrial, type Submission } from "@/lib/api";
+import {
+  api,
+  type MiniOptions,
+  type MiniPick,
+  type MiniRun,
+  type MiniTrial,
+  type Submission,
+} from "@/lib/api";
 import type { State } from "@/lib/console/stages";
 import { useConsoleTheme } from "@/lib/console/theme";
 import { cn } from "@/lib/utils";
@@ -50,7 +57,7 @@ function headline(run: MiniRun): { title: string; detail: string; state: State }
     const gate = run.gates.find((g) => g.state === "running");
     const agents = run.trials.filter((t) => t.result === "running");
     const what = agents.length
-      ? agents.map((t) => run.agents.find((a) => a.agent === t.agent)?.label).join(" and ")
+      ? agents.map((t) => t.label).join(" and ")
       : (gate?.label ?? "the next step");
     return {
       title: `Running ${what}`,
@@ -83,16 +90,49 @@ function headline(run: MiniRun): { title: string; detail: string; state: State }
     };
   return {
     title: "Not run yet",
-    detail: "Runs the four gates, then Claude Code and Codex once each.",
+    detail: "Runs the four gates, then each agent once.",
     state: "idle",
   };
+}
+
+const same = (a: MiniOptions, b: MiniOptions) => {
+  const flat = (o: MiniOptions) =>
+    [
+      o.judge.model,
+      o.judge.effort,
+      o.second?.model,
+      o.second?.effort,
+      ...o.agents.flatMap((p) => [p.agent, p.model, p.effort]),
+    ].join("|");
+  return flat(a) === flat(b);
+};
+
+/** The sentence in an API error, without the status line and JSON around it. */
+function errorText(e: Error) {
+  const at = e.message.indexOf("{");
+  if (at < 0) return e.message;
+  try {
+    const { detail } = JSON.parse(e.message.slice(at)) as { detail: unknown };
+    return typeof detail === "string" ? detail : e.message;
+  } catch {
+    return e.message;
+  }
 }
 
 function logOf(data: Submission | undefined, key: string): string {
   if (!data) return "";
   if (key === "build") return data.build.logs ?? "";
   if (key === "nop") return data.nop.logs ?? "";
-  if (key === "sufficiency") return data.sufficiency.logs ?? "";
+  if (key === "sufficiency") {
+    const second = data.sufficiency.second_opinion;
+    const first = data.sufficiency.logs ?? "";
+    if (!second) return first;
+    const gaps = second.gaps?.length
+      ? `\n\nGaps found:\n${second.gaps.map((g) => `- ${g}`).join("\n")}`
+      : "";
+    const answer = second.error ?? `${second.verdict || "No gap found."}${gaps}`;
+    return `===== first judge =====\n${first}\n\n===== second opinion: ${second.model ?? ""} =====\n${answer}`;
+  }
   if (key === "oracle")
     return data.oracle.runs
       .map((r) => `===== run ${r.index + 1} =====\n${r.logs ?? ""}`)
@@ -106,6 +146,7 @@ function MiniPage() {
   const qc = useQueryClient();
   const { theme, toggle } = useConsoleTheme();
   const [cap, setCap] = useState("");
+  const [picked, setPicked] = useState<MiniOptions | null>(null);
   const [log, setLog] = useState<{ key: string; title: string } | null>(null);
   const [live, setLive] = useState<string | null>(null);
   const [wide, setWide] = useState(false);
@@ -118,6 +159,7 @@ function MiniPage() {
   });
   const run = mini.data;
   const running = run?.state === "running";
+  const options = picked ?? run?.options;
   // Full logs are large, so they are read only once one is open.
   const full = useQuery({
     queryKey: ["submission", id],
@@ -130,9 +172,11 @@ function MiniPage() {
   const capValue = cap.trim() ? Number(cap) : undefined;
   const capBad = capValue !== undefined && !(capValue > 0);
   const start = useMutation({
-    mutationFn: (fresh: boolean) => api.startMini(id, fresh, capValue),
-    onSuccess: refresh,
-    onError: (e: Error) => toast.error(`Could not start: ${e.message}`),
+    mutationFn: (fresh: boolean) => api.startMini(id, options!, fresh, capValue),
+    onSuccess: () => {
+      setPicked(null);
+      void refresh();
+    },
   });
   const stop = useMutation({
     mutationFn: () => api.cancelMini(id),
@@ -140,7 +184,7 @@ function MiniPage() {
     onError: (e: Error) => toast.error(`Could not stop: ${e.message}`),
   });
 
-  if (!run)
+  if (!run || !options)
     return (
       <div className="console min-h-screen p-6 text-[13px]" data-theme={theme}>
         {mini.error ? (
@@ -159,7 +203,12 @@ function MiniPage() {
     );
 
   const head = headline(run);
-  const problems = [...new Set(run.agents.map((a) => a.problem).filter(Boolean))];
+  const changed = !same(options, run.options);
+  const label = (agent: string) =>
+    run.choices.harnesses.find((h) => h.key === agent)?.label ?? agent;
+  const incomplete = [options.judge, options.second, ...options.agents].some(
+    (p) => p && !p.model.trim(),
+  );
   const liveStage = run.trials.some((t) => t.result === "running")
     ? "agent_trials"
     : run.gates.find((g) => g.state === "running")?.key;
@@ -169,7 +218,7 @@ function MiniPage() {
     setLog({ key, title });
   };
   const askStart = (fresh: boolean) => {
-    const text = `This runs ${run.agents.map((a) => `${a.label} (${shortModel(a.model)}, ${a.effort})`).join(" and ")} with ${
+    const text = `This runs ${options.agents.map((a) => `${label(a.agent)} (${shortModel(a.model)}, ${a.effort})`).join(" and ")} with ${
       capValue ? `a cap of $${capValue} per agent run` : "no cost cap"
     }. Start?`;
     if (window.confirm(text)) start.mutate(fresh);
@@ -226,20 +275,24 @@ function MiniPage() {
                 </ConsoleButton>
               ) : (
                 <>
-                  {!run.decision && (
+                  {(!run.decision || changed) && (
                     <button
                       type="button"
                       onClick={() => askStart(false)}
-                      disabled={start.isPending || problems.length > 0 || capBad}
+                      disabled={start.isPending || incomplete || capBad}
                       className="inline-flex h-7 items-center rounded-md bg-ink px-2.5 text-xs font-semibold text-bench active:scale-[0.97] disabled:opacity-40"
                     >
-                      {run.state === "not-run" ? "Run" : "Run again"}
+                      {run.state === "not-run"
+                        ? "Run"
+                        : changed
+                          ? "Run with these settings"
+                          : "Run again"}
                     </button>
                   )}
                   {run.trials.length > 0 && (
                     <ConsoleButton
                       onClick={() => askStart(true)}
-                      disabled={start.isPending || problems.length > 0 || capBad}
+                      disabled={start.isPending || incomplete || capBad}
                       title="Passed gates are kept. Both agents run again and the earlier results stop counting."
                     >
                       Repeat both agents
@@ -262,11 +315,22 @@ function MiniPage() {
                 </>
               )}
             </div>
-            {problems.map((p) => (
-              <p key={p} className="mt-3 rounded-md bg-fail-soft px-3 py-2">
-                {p}
+            {start.error && (
+              <p role="alert" className="mt-3 rounded-md bg-fail-soft px-3 py-2">
+                Could not start: {errorText(start.error as Error)}
               </p>
-            ))}
+            )}
+
+            {!running && (
+              <Settings
+                run={run}
+                value={options}
+                onChange={(next) => {
+                  start.reset();
+                  setPicked(next);
+                }}
+              />
+            )}
 
             <h2 className="mb-1.5 mt-7 text-[11px] font-semibold uppercase tracking-wider text-ink-3">
               Gates
@@ -277,7 +341,9 @@ function MiniPage() {
                   <Line
                     state={GATE_STATE[g.state] ?? "idle"}
                     name={g.label}
-                    note={g.reason ?? (g.key === "oracle" ? "One solution, three runs" : "")}
+                    note={
+                      g.reason ?? g.note ?? (g.key === "oracle" ? "One solution, three runs" : "")
+                    }
                     disabled={g.state === "not-run"}
                     selected={log?.key === g.key}
                     onClick={() => openLog(g.key, g.label)}
@@ -290,23 +356,23 @@ function MiniPage() {
               Agent trials
             </h2>
             <ol className="divide-y rounded-md border bg-plate">
-              {run.agents
-                .filter((a) => !run.trials.some((t) => t.agent === a.agent && !t.tiebreak))
-                .map((a) => (
-                  <li key={a.agent}>
+              {options.agents.map((a, slot) =>
+                run.trials.some((t) => t.slot === slot && !t.tiebreak) ? null : (
+                  <li key={slot}>
                     <Line
                       state="idle"
-                      name={a.label}
+                      name={label(a.agent)}
                       model={`${shortModel(a.model)} · ${a.effort}`}
                       disabled
                     />
                   </li>
-                ))}
+                ),
+              )}
               {run.trials.map((t) => (
                 <li key={t.run_index}>
                   <Line
                     state={TRIAL_STATE[t.result]}
-                    name={`${run.agents.find((a) => a.agent === t.agent)?.label}${t.tiebreak ? ", second run" : ""}`}
+                    name={`${t.label}${t.tiebreak ? ", second run" : ""}`}
                     model={`${shortModel(t.model)} · ${t.effort}`}
                     note={[
                       TRIAL_WORD[t.result],
@@ -316,12 +382,7 @@ function MiniPage() {
                       .filter(Boolean)
                       .join(" · ")}
                     selected={log?.key === `trial-${t.run_index}`}
-                    onClick={() =>
-                      openLog(
-                        `trial-${t.run_index}`,
-                        `${run.agents.find((a) => a.agent === t.agent)?.label} log`,
-                      )
-                    }
+                    onClick={() => openLog(`trial-${t.run_index}`, `${t.label} log`)}
                   />
                   {t.notes.map((n) => (
                     <p key={n} className="px-3 pb-2 pl-[38px] text-xs text-look">
@@ -420,5 +481,185 @@ function Line({
         {note}
       </span>
     </button>
+  );
+}
+
+const FIELD =
+  "h-7 min-w-0 rounded-md border border-rule-strong bg-well px-1.5 text-xs text-ink focus:outline-none focus-visible:border-live";
+const OTHER = "other";
+
+/** Who judges and who runs. Starts at the last run's picks, or the defaults. */
+function Settings({
+  run,
+  value,
+  onChange,
+}: {
+  run: MiniRun;
+  value: MiniOptions;
+  onChange: (next: MiniOptions) => void;
+}) {
+  const { harnesses, judges, efforts } = run.choices;
+  // Part of the pickers' keys, so a reset also closes their "Other model…" boxes.
+  const [resets, setResets] = useState(0);
+  const setAgent = (slot: number, patch: Partial<MiniOptions["agents"][number]>) =>
+    onChange({
+      ...value,
+      agents: value.agents.map((a, i) => (i === slot ? { ...a, ...patch } : a)),
+    });
+  return (
+    <section className="mt-7" aria-label="Models">
+      <div className="mb-1.5 flex items-center gap-2">
+        <h2 className="flex-1 text-[11px] font-semibold uppercase tracking-wider text-ink-3">
+          Models
+        </h2>
+        {!same(value, run.defaults) && (
+          <button
+            type="button"
+            onClick={() => {
+              onChange(run.defaults);
+              setResets(resets + 1);
+            }}
+            className="text-xs text-ink-3 hover:text-ink"
+          >
+            Reset to defaults
+          </button>
+        )}
+      </div>
+      <div key={resets} className="divide-y rounded-md border bg-plate">
+        <SettingRow name="Sufficiency judge">
+          <ModelPicker
+            label="Sufficiency judge"
+            models={judges}
+            efforts={efforts}
+            value={value.judge}
+            onChange={(judge) => onChange({ ...value, judge })}
+          />
+        </SettingRow>
+        <SettingRow name="If it fails, ask">
+          <ModelPicker
+            label="Second opinion"
+            models={judges}
+            efforts={efforts}
+            value={value.second}
+            onChange={(second) => onChange({ ...value, second })}
+            onNone={() => onChange({ ...value, second: null })}
+            fallbackEffort={run.defaults.second?.effort}
+          />
+        </SettingRow>
+        {value.agents.map((a, slot) => (
+          <SettingRow
+            key={slot}
+            name={
+              <select
+                value={a.agent}
+                aria-label={`Agent ${slot + 1} harness`}
+                onChange={(e) => {
+                  const agent = e.target.value;
+                  const models = harnesses.find((h) => h.key === agent)?.models ?? [];
+                  setAgent(slot, {
+                    agent,
+                    model: models.includes(a.model) ? a.model : (models[0] ?? a.model),
+                  });
+                }}
+                className={cn(FIELD, "w-full")}
+              >
+                {harnesses.map((h) => (
+                  <option key={h.key} value={h.key}>
+                    {h.label}
+                  </option>
+                ))}
+              </select>
+            }
+          >
+            <ModelPicker
+              key={a.agent}
+              label={`Agent ${slot + 1}`}
+              models={harnesses.find((h) => h.key === a.agent)?.models ?? []}
+              efforts={efforts}
+              value={a}
+              onChange={(pick) => setAgent(slot, pick)}
+            />
+          </SettingRow>
+        ))}
+      </div>
+    </section>
+  );
+}
+
+function SettingRow({ name, children }: { name: React.ReactNode; children: React.ReactNode }) {
+  return (
+    <div className="grid grid-cols-[136px_minmax(0,1fr)] items-center gap-3 px-3 py-2">
+      <span className="text-xs text-ink-2">{name}</span>
+      <div className="flex min-w-0 gap-2">{children}</div>
+    </div>
+  );
+}
+
+function ModelPicker({
+  label,
+  models,
+  efforts,
+  value,
+  onChange,
+  onNone,
+  fallbackEffort = "medium",
+}: {
+  label: string;
+  models: string[];
+  efforts: string[];
+  value: MiniPick | null;
+  onChange: (pick: MiniPick) => void;
+  onNone?: () => void;
+  fallbackEffort?: string;
+}) {
+  // A model that is not in the list is typed; "typing" keeps the box open while it is still empty.
+  const [typing, setTyping] = useState(false);
+  const custom = !!value && (typing || !models.includes(value.model));
+  const effort = value?.effort ?? fallbackEffort;
+  return (
+    <>
+      <select
+        value={!value ? "" : custom ? OTHER : value.model}
+        aria-label={`${label} model`}
+        onChange={(e) => {
+          const model = e.target.value;
+          setTyping(model === OTHER);
+          if (!model) onNone?.();
+          else onChange({ model: model === OTHER ? "" : model, effort });
+        }}
+        className={cn(FIELD, custom ? "w-32" : "flex-1")}
+      >
+        {onNone && <option value="">Nobody (no second opinion)</option>}
+        {models.map((m) => (
+          <option key={m} value={m}>
+            {shortModel(m)}
+          </option>
+        ))}
+        <option value={OTHER}>Other model…</option>
+      </select>
+      {custom && (
+        <input
+          value={value.model}
+          onChange={(e) => onChange({ model: e.target.value.trim(), effort })}
+          placeholder="provider/model"
+          aria-label={`${label} model name`}
+          className={cn(FIELD, "flex-1 font-mono")}
+        />
+      )}
+      {value && (
+        <select
+          value={effort}
+          aria-label={`${label} reasoning`}
+          onChange={(e) => onChange({ model: value.model, effort: e.target.value })}
+          className={cn(FIELD, "w-24")}
+        >
+          {efforts.map((x) => (
+            <option key={x} value={x}>
+              {x}
+            </option>
+          ))}
+        </select>
+      )}
+    </>
   );
 }

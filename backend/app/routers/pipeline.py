@@ -246,7 +246,8 @@ async def start_stage(db: Session, sid: str, key: str, options: dict) -> None:
         "cpu_load": lambda: api.trigger_oracle(sid, n=1, stress=True, db=db),
         "ai_detection": lambda: api.trigger_ai_detection(sid, db=db),
         "rubric_check": lambda: api.trigger_rubric_check(sid, rubric="tb", model=m, db=db),
-        "sufficiency": lambda: api.trigger_sufficiency(sid, runs=3, model=m, db=db),
+        "sufficiency": lambda: api.trigger_sufficiency(
+            sid, runs=3, model=m, reasoning_effort=(options.get("efforts") or {}).get(key), db=db),
         "edge_cases": lambda: api.trigger_edge_cases(sid, probe=False, probe_covered=False, model=m, db=db),
         "variant_probe": lambda: api.trigger_variant_probe(sid, model=m, db=db),
         "weak_probe": lambda: api.trigger_weak_probe(sid, model=m, db=db),

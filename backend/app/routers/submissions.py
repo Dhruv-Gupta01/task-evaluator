@@ -243,10 +243,13 @@ async def trigger_agent_trials(
 
 @router.post("/submissions/{submission_id}/sufficiency", status_code=202)
 async def trigger_sufficiency(
-    submission_id: str, runs: int = 1, db: Session = Depends(get_db), model: str | None = None
+    submission_id: str, runs: int = 1, db: Session = Depends(get_db), model: str | None = None,
+    reasoning_effort: str | None = None,
 ) -> dict[str, str]:
     """`runs` (1 to 3) independent judge calls; the majority decides and
     disagreement is reported. Cost grows with the number of runs."""
+    if reasoning_effort and reasoning_effort not in task_runner.REASONING_EFFORTS:
+        raise HTTPException(status_code=400, detail=f"reasoning_effort must be one of {', '.join(task_runner.REASONING_EFFORTS)}")
     _require_oracle_passed(submission_id, db)
     if not 1 <= runs <= 3:
         raise HTTPException(status_code=400, detail="runs must be 1, 2 or 3")
@@ -270,7 +273,7 @@ async def trigger_sufficiency(
 
     await task_queue.submit(
         f"{submission_id}:sufficiency", llm_factory.with_stage_model(
-            task_runner.run_sufficiency_check(submission_id, runs), _stage_model(model, judge=True)
+            task_runner.run_sufficiency_check(submission_id, runs), _stage_model(model, judge=True), reasoning_effort
         )
     )
     return {"status": "started"}

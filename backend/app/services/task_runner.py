@@ -394,7 +394,7 @@ def _track_llm_spend(db, submission_id: str, stage: str, reasoning_effort: str |
         yield
     finally:
         budget.record_calls(
-            db, submission_id, stage, calls, reasoning_effort=reasoning_effort or settings.llm_reasoning_effort
+            db, submission_id, stage, calls, reasoning_effort=reasoning_effort or llm_factory.judge_effort()
         )
 
 
@@ -2394,11 +2394,16 @@ async def run_sufficiency_second_opinion(
         run.started_at = datetime.now(UTC)
         db.commit()
 
+        model = model.removeprefix("anthropic/")  # another provider keeps its prefix (the mini page can pick one)
         used_effort = _second_opinion_effort(model, effort)
         task_root = Path(submission.extracted_path)
         image_section = image_inventory.judge_section(task_root, _inventory(db, submission_id))
         try:
-            client = llm_factory.get_anthropic_client(model, used_effort)
+            if "/" in model:
+                with llm_factory.use_stage_model(model), llm_factory.use_stage_effort(used_effort):
+                    client = llm_factory.get_llm_client()
+            else:
+                client = llm_factory.get_anthropic_client(model, used_effort)
             with _track_llm_spend(db, submission_id, "sufficiency", reasoning_effort=used_effort):
                 verdict = await sufficiency_judge.run_sufficiency_judge(task_root, runs, image_section, client=client)
                 second_gaps = verdict.get("gaps") or []

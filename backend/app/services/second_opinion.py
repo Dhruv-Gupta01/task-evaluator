@@ -34,7 +34,7 @@ WEAK_PROBE = "weak_probe_second_opinion"
 RUBRIC_CHECK = "rubric_check_second_opinion"
 KINDS = {"sufficiency": SUFFICIENCY, "edge_cases": EDGE_CASES, "weak_probe": WEAK_PROBE, "rubric_check": RUBRIC_CHECK}
 _MODEL_RE = re.compile(r"^claude-[A-Za-z0-9][A-Za-z0-9.\-]{0,60}$")
-CHOICES = ("claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5-1", "claude-haiku-5-5")
+CHOICES = ("claude-sonnet-5-6", "claude-opus-5-6", "claude-fable-5-2", "claude-sonnet-5-5", "claude-opus-5-5", "claude-haiku-5-5")
 
 # What the stage's own logs call the gaps list; see task_runner.run_sufficiency_check.
 _GAPS_HEADER = "Gaps found:"

@@ -26,6 +26,10 @@ PRICES_PER_M: dict[str, tuple[float, float, float, float]] = {
     "claude-fable-5-2": (8.0, 0.20, 40.0, 10.0),
     # Sonnet 5.5: $2 / $10 per M, cache read 0.1x, 5-minute cache write 1.25x.
     "claude-sonnet-5-5": (2.0, 0.20, 10.0, 2.5),
+    # Sonnet 5.6 ($2 / $10, cache read $0.10) and Opus 5.6 ($4 / $20, cache read $0.20); 5-minute cache write 1.25x.
+    # The same in Anthropic's price list and LiteLLM's cost map in Harbor 0.28.0.
+    "claude-sonnet-5-6": (2.0, 0.10, 10.0, 2.5),
+    "claude-opus-5-6": (4.0, 0.20, 20.0, 5.0),
     # Haiku 5.5: $0.10 / $0.50 per M for prompts up to 100K tokens ($0.50 / $2.50 beyond, not
     # modelled). Cache rates assumed to follow the other models (read 0.1x, 5-minute write 1.25x).
     "claude-haiku-5-5": (0.10, 0.01, 0.50, 0.125),
