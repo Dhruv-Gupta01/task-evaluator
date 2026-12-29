@@ -17,7 +17,12 @@ A red gate stops the run before any agent is paid for.
 |---|---|---|
 | fails | fails | **Submit** |
 | solves it | solves it | **Too easy** |
-| one solves it, one fails | | the agent that solved it runs once more: fails = **Submit**, solves it again = **Too easy** |
+| one solves it, one fails | | **Split**: add a trial to decide |
+
+Only these two run by themselves. Once both have a result, **Add trials** on the page runs more, up to 10 at a time, each
+with its own harness, model and reasoning. After a split the majority of all runs decides, so the first added trial
+settles it; a tie is a split again. Two first runs that agree keep their verdict whatever is added, and the page shows
+how many runs solved the task. An added trial that crashed does not count.
 
 A run that crashed, or whose grader broke, is neither a pass nor a fail. The page says "No verdict yet", and Run again
 repeats only that run. Passed gates are kept too. An Oracle run that scored 0 is not repeated: fix the task and upload again.
@@ -77,5 +82,5 @@ Each backend has its own container limit (`MAX_CONTAINERS`), so running both at 
 ## Code
 
 `backend/app/services/mini.py` (the rule, no I/O), `backend/app/routers/mini.py` (the run and its endpoints: `GET
-/submissions/{id}/mini`, `POST .../mini/start?max_cost_per_trial_usd&fresh_trials` with the picks as JSON, `POST .../mini/cancel`),
+/submissions/{id}/mini`, `POST .../mini/start?max_cost_per_trial_usd&fresh_trials` with the picks as JSON, `POST .../mini/trials` with a list of picks, `POST .../mini/cancel`),
 `src/routes/mini.$id.tsx` (the page). Tests: `backend/tests/test_mini.py`.

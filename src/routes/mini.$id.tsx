@@ -1,4 +1,4 @@
-// The mini version: four gates, one Claude Code and one Codex run, one verdict (backend services/mini.py).
+// The mini version: four gates, two agent runs, one verdict, and trials added by hand (backend services/mini.py).
 import { useRef, useState } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -9,6 +9,7 @@ import { LogViewer } from "@/components/console/LogViewer";
 import { ConsoleButton, Spinner, StatusGlyph } from "@/components/console/primitives";
 import {
   api,
+  type MiniAgentPick,
   type MiniOptions,
   type MiniPick,
   type MiniRun,
@@ -65,22 +66,23 @@ function headline(run: MiniRun): { title: string; detail: string; state: State }
       state: "live",
     };
   }
-  const tiebreak = run.trials.some((t) => t.tiebreak);
+  const valid = run.trials.filter((t) => t.result === "pass" || t.result === "fail");
+  const solved = valid.filter((t) => t.result === "pass").length;
+  const tally = `${solved} of ${valid.length} runs solved it.`;
+  const added = valid.some((t) => t.extra);
   if (run.decision === "submit")
     return {
       title: "Submit this idea",
-      detail: tiebreak
-        ? "The agents split, and the one that solved it failed the second time."
-        : "Every gate passed and neither agent solved it.",
+      detail: added ? tally : "Every gate passed and neither agent solved it.",
       state: "pass",
     };
   if (run.decision === "easy")
+    return { title: "Too easy", detail: added ? tally : "Both agents solved it.", state: "fail" };
+  if (run.decision === "split")
     return {
-      title: "Too easy",
-      detail: tiebreak
-        ? "The agents split, and the one that solved it did so again."
-        : "Both agents solved it.",
-      state: "fail",
+      title: "Split",
+      detail: `${tally} Add a trial below to decide.`,
+      state: "look",
     };
   if (run.stop)
     return {
@@ -178,6 +180,10 @@ function MiniPage() {
       void refresh();
     },
   });
+  const add = useMutation({
+    mutationFn: (picks: MiniAgentPick[]) => api.addMiniTrials(id, picks, capValue),
+    onSuccess: refresh,
+  });
   const stop = useMutation({
     mutationFn: () => api.cancelMini(id),
     onSuccess: refresh,
@@ -217,11 +223,14 @@ function MiniPage() {
     setLive(null);
     setLog({ key, title });
   };
+  const confirmRun = (picks: MiniAgentPick[]) =>
+    window.confirm(
+      `This runs ${picks.map((a) => `${label(a.agent)} (${shortModel(a.model)}, ${a.effort})`).join(" and ")} with ${
+        capValue ? `a cap of $${capValue} per agent run` : "no cost cap"
+      }. Start?`,
+    );
   const askStart = (fresh: boolean) => {
-    const text = `This runs ${options.agents.map((a) => `${label(a.agent)} (${shortModel(a.model)}, ${a.effort})`).join(" and ")} with ${
-      capValue ? `a cap of $${capValue} per agent run` : "no cost cap"
-    }. Start?`;
-    if (window.confirm(text)) start.mutate(fresh);
+    if (confirmRun(options.agents)) start.mutate(fresh);
   };
   const pane = log || (live && boxStage);
 
@@ -293,7 +302,7 @@ function MiniPage() {
                     <ConsoleButton
                       onClick={() => askStart(true)}
                       disabled={start.isPending || incomplete || capBad}
-                      title="Passed gates are kept. Both agents run again and the earlier results stop counting."
+                      title="Passed gates are kept. Both agents run again and all earlier trials, added ones too, stop counting."
                     >
                       Repeat both agents
                     </ConsoleButton>
@@ -357,7 +366,7 @@ function MiniPage() {
             </h2>
             <ol className="divide-y rounded-md border bg-plate">
               {options.agents.map((a, slot) =>
-                run.trials.some((t) => t.slot === slot && !t.tiebreak) ? null : (
+                run.trials.some((t) => t.slot === slot) ? null : (
                   <li key={slot}>
                     <Line
                       state="idle"
@@ -372,7 +381,7 @@ function MiniPage() {
                 <li key={t.run_index}>
                   <Line
                     state={TRIAL_STATE[t.result]}
-                    name={`${t.label}${t.tiebreak ? ", second run" : ""}`}
+                    name={`${t.label}${t.extra ? ", added" : ""}`}
                     model={`${shortModel(t.model)} · ${t.effort}`}
                     note={[
                       TRIAL_WORD[t.result],
@@ -393,9 +402,21 @@ function MiniPage() {
               ))}
             </ol>
             <p className="mt-2 text-xs text-ink-4">
-              Both fail: submit. Both solve it: too easy. A split runs the agent that solved it once
-              more, and that run decides.
+              First two runs: both fail, submit; both solve it, too easy. After a split, the
+              majority of all runs decides. Added trials never change two first runs that agree.
             </p>
+
+            {!running && run.decision && (
+              <AddTrials
+                run={run}
+                disabled={capBad}
+                pending={add.isPending}
+                error={add.error}
+                onRun={(picks) => {
+                  if (confirmRun(picks)) add.mutate(picks);
+                }}
+              />
+            )}
 
             {boxStage && (
               <LiveBox
@@ -550,25 +571,12 @@ function Settings({
           <SettingRow
             key={slot}
             name={
-              <select
-                value={a.agent}
-                aria-label={`Agent ${slot + 1} harness`}
-                onChange={(e) => {
-                  const agent = e.target.value;
-                  const models = harnesses.find((h) => h.key === agent)?.models ?? [];
-                  setAgent(slot, {
-                    agent,
-                    model: models.includes(a.model) ? a.model : (models[0] ?? a.model),
-                  });
-                }}
-                className={cn(FIELD, "w-full")}
-              >
-                {harnesses.map((h) => (
-                  <option key={h.key} value={h.key}>
-                    {h.label}
-                  </option>
-                ))}
-              </select>
+              <HarnessSelect
+                label={`Agent ${slot + 1} harness`}
+                harnesses={harnesses}
+                value={a}
+                onChange={(pick) => setAgent(slot, pick)}
+              />
             }
           >
             <ModelPicker
@@ -582,6 +590,135 @@ function Settings({
           </SettingRow>
         ))}
       </div>
+    </section>
+  );
+}
+
+type Harnesses = MiniRun["choices"]["harnesses"];
+
+/** Changing the harness keeps the model when the new one can run it. */
+function HarnessSelect({
+  label,
+  harnesses,
+  value,
+  onChange,
+}: {
+  label: string;
+  harnesses: Harnesses;
+  value: MiniAgentPick;
+  onChange: (pick: MiniAgentPick) => void;
+}) {
+  return (
+    <select
+      value={value.agent}
+      aria-label={label}
+      onChange={(e) => {
+        const agent = e.target.value;
+        const models = harnesses.find((h) => h.key === agent)?.models ?? [];
+        const model = models.includes(value.model) ? value.model : (models[0] ?? value.model);
+        onChange({ agent, model, effort: value.effort });
+      }}
+      className={cn(FIELD, "w-full")}
+    >
+      {harnesses.map((h) => (
+        <option key={h.key} value={h.key}>
+          {h.label}
+        </option>
+      ))}
+    </select>
+  );
+}
+
+const MAX_ADDED = 10; // backend services/mini.py
+
+/** Trials added by hand after the first two, each with its own harness, model and reasoning. */
+function AddTrials({
+  run,
+  disabled,
+  pending,
+  error,
+  onRun,
+}: {
+  run: MiniRun;
+  disabled: boolean;
+  pending: boolean;
+  error: Error | null;
+  onRun: (picks: MiniAgentPick[]) => void;
+}) {
+  const { harnesses, efforts } = run.choices;
+  const [rows, setRows] = useState<(MiniAgentPick & { id: number })[]>(() => {
+    // Starts at the agent that solved it: was that luck?
+    const t = run.trials.find((x) => !x.extra && x.result === "pass") ?? run.options.agents[0];
+    return [{ id: 0, agent: t.agent, model: t.model, effort: t.effort }];
+  });
+  const set = (id: number, patch: Partial<MiniAgentPick>) =>
+    setRows(rows.map((r) => (r.id === id ? { ...r, ...patch } : r)));
+  return (
+    <section className="mt-6" aria-label="Add trials">
+      <h2 className="mb-1.5 text-[11px] font-semibold uppercase tracking-wider text-ink-3">
+        Add trials
+      </h2>
+      <div className="divide-y rounded-md border bg-plate">
+        {rows.map((r, i) => (
+          <SettingRow
+            key={r.id}
+            name={
+              <HarnessSelect
+                label={`Added trial ${i + 1} harness`}
+                harnesses={harnesses}
+                value={r}
+                onChange={(pick) => set(r.id, pick)}
+              />
+            }
+          >
+            <ModelPicker
+              key={r.agent}
+              label={`Added trial ${i + 1}`}
+              models={harnesses.find((h) => h.key === r.agent)?.models ?? []}
+              efforts={efforts}
+              value={r}
+              onChange={(pick) => set(r.id, pick)}
+            />
+            {rows.length > 1 && (
+              <button
+                type="button"
+                aria-label={`Remove added trial ${i + 1}`}
+                onClick={() => setRows(rows.filter((x) => x.id !== r.id))}
+                className="w-6 shrink-0 text-ink-3 hover:text-ink"
+              >
+                ×
+              </button>
+            )}
+          </SettingRow>
+        ))}
+      </div>
+      <div className="mt-2 flex items-center gap-2">
+        <button
+          type="button"
+          disabled={disabled || pending || rows.some((r) => !r.model.trim())}
+          onClick={() => onRun(rows.map(({ agent, model, effort }) => ({ agent, model, effort })))}
+          className="inline-flex h-7 items-center rounded-md bg-ink px-2.5 text-xs font-semibold text-bench active:scale-[0.97] disabled:opacity-40"
+        >
+          {rows.length === 1 ? "Run 1 more trial" : `Run ${rows.length} more trials`}
+        </button>
+        {rows.length < MAX_ADDED && (
+          <ConsoleButton
+            onClick={() =>
+              setRows([
+                ...rows,
+                { ...rows[rows.length - 1], id: Math.max(...rows.map((r) => r.id)) + 1 },
+              ])
+            }
+          >
+            Add another
+          </ConsoleButton>
+        )}
+      </div>
+      {error && (
+        <p role="alert" className="mt-3 rounded-md bg-fail-soft px-3 py-2">
+          Could not start: {errorText(error)}
+        </p>
+      )}
     </section>
   );
 }

@@ -1454,7 +1454,7 @@ export interface SubmissionListItem {
   leakage_scan_status: StageStatus;
   review_report_status: StageStatus;
   // The mini version's verdict; null when its run was never started.
-  mini?: "submit" | "easy" | "running" | "stopped" | null;
+  mini?: "submit" | "easy" | "split" | "running" | "stopped" | null;
 }
 
 // The mini version (backend services/mini.py, routers/mini.py).
@@ -1465,17 +1465,20 @@ export interface MiniPick {
 export interface MiniOptions {
   judge: MiniPick;
   second: MiniPick | null; // null: no second opinion
-  agents: (MiniPick & { agent: string })[]; // always two
+  agents: MiniAgentPick[]; // always two
+}
+export interface MiniAgentPick extends MiniPick {
+  agent: string; // harness key
 }
 
 export interface MiniTrial {
-  slot: number;
+  slot: number | null; // 0 or 1; null for an added trial
   agent: string;
   label: string;
   model: string;
   effort: string;
   run_index: number;
-  tiebreak: boolean;
+  extra: boolean; // added by hand after the first two
   result: "pass" | "fail" | "invalid" | "running";
   notes: string[];
   cost_usd: number | null;
@@ -1496,7 +1499,7 @@ export interface MiniRun {
     note: string | null;
   }[];
   trials: MiniTrial[];
-  decision: "submit" | "easy" | null;
+  decision: "submit" | "easy" | "split" | null;
   options: MiniOptions; // the last run's picks, or the defaults
   defaults: MiniOptions;
   choices: {
@@ -1524,6 +1527,15 @@ export const api = {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(options),
+    }).then(handle<{ status: string }>);
+  },
+  // One more trial per pick, once the first two have a result.
+  addMiniTrials: (id: string, picks: MiniAgentPick[], cap?: number) => {
+    const q = cap === undefined ? "" : `?max_cost_per_trial_usd=${cap}`;
+    return fetch(`${API_BASE_URL}/submissions/${id}/mini/trials${q}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(picks),
     }).then(handle<{ status: string }>);
   },
   cancelMini: (id: string) =>

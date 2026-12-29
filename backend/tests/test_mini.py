@@ -20,21 +20,24 @@ from app.services import harbor_runner, mini, task_runner
 C, X = "claude-code", "codex"
 
 
-def t(agent, result, tiebreak=False):
-    return {"agent": agent, "result": result, "tiebreak": tiebreak}
+def t(agent, result, extra=False):
+    return {"agent": agent, "result": result, "extra": extra}
 
 
 @pytest.mark.parametrize("trials,expected", [
-    ([t(C, "fail"), t(X, "fail")], ("submit", None)),
-    ([t(C, "pass"), t(X, "pass")], ("easy", None)),
-    ([t(C, "pass"), t(X, "fail")], (None, 0)),  # the agent that passed runs again
-    ([t(C, "fail"), t(X, "pass")], (None, 1)),
-    ([t(C, "pass"), t(X, "fail"), t(C, "pass", True)], ("easy", None)),
-    ([t(C, "pass"), t(X, "fail"), t(C, "fail", True)], ("submit", None)),
-    ([t(C, "pass"), t(X, "fail"), t(C, "invalid", True)], (None, 0)),
-    ([t(C, "fail"), t(X, "invalid")], (None, None)),  # a crash is never counted as a fail
-    ([t(C, "fail"), t(X, "running")], (None, None)),
-    ([], (None, None)),
+    ([t(C, "fail"), t(X, "fail")], "submit"),
+    ([t(C, "pass"), t(X, "pass")], "easy"),
+    ([t(C, "pass"), t(X, "fail")], "split"),  # waits for a person to add a trial
+    ([t(C, "pass"), t(X, "fail"), t(C, "pass", True)], "easy"),
+    ([t(C, "pass"), t(X, "fail"), t("terminus-2", "fail", True)], "submit"),
+    ([t(C, "pass"), t(X, "fail"), t(C, "invalid", True)], "split"),
+    ([t(C, "pass"), t(X, "fail"), t(C, "pass", True), t(X, "fail", True)], "split"),
+    ([t(C, "fail"), t(X, "fail"), t(C, "pass", True), t(C, "pass", True), t(C, "pass", True)], "submit"),
+    ([t(C, "pass"), t(X, "fail"), {"agent": C, "result": "fail", "tiebreak": True}], "submit"),  # stored before
+    ([t(C, "fail"), t(X, "invalid")], None),  # a crash is never counted as a fail
+    ([t(C, "fail"), t(X, "invalid"), t(X, "fail", True)], None),
+    ([t(C, "fail"), t(X, "running")], None),
+    ([], None),
 ])
 def test_the_decision(trials, expected):
     assert mini.decide(trials) == expected
@@ -99,10 +102,67 @@ def test_both_fail_runs_every_gate_then_each_agent_once_at_its_own_settings(worl
     assert doc["state"] == "done" and len(doc["trials"]) == 2
 
 
-def test_a_split_runs_the_agent_that_passed_once_more(world):
-    world.rewards = {C: [0], X: [1, 0]}
+def add(world, picks, **kw):
+    """The endpoint, then the job it queued."""
+    jobs = []
+
+    async def submit(key, coro):
+        jobs.append(coro)
+
+    async def go():
+        with world.Session() as db:
+            await api.add_mini_trials("s", [api.AgentPick(**p) for p in picks], db=db, **kw)
+        for job in jobs:
+            await job
+    world.monkeypatch.setattr(api.task_queue, "submit", submit)
+    asyncio.run(go())
+    with world.Session() as db:
+        return mini.read_state(api._row(db, "s").logs)
+
+
+@pytest.fixture
+def ready(world, monkeypatch):
+    """A finished split, ready for added trials."""
+    for key in ("anthropic", "openai"):
+        monkeypatch.setattr(get_settings(), f"{key}_api_key", "k")
+    world.monkeypatch = monkeypatch
+    world.verdict = "split"
+    monkeypatch.setattr(api, "get_mini", lambda sid, db: {"decision": world.verdict})
+    world.rewards = {C: [0], X: [1]}
+    world.run()
+    world.agents.clear()
+    return world
+
+
+LUNA = {"agent": "terminus-2", "model": "openai/gpt-6-luna", "effort": "low"}
+SONNET = {"agent": C, "model": "anthropic/claude-sonnet-5-6", "effort": "high"}
+
+
+def test_a_split_starts_nothing_by_itself(world):
+    world.rewards = {C: [0], X: [1]}
     doc = world.run()
-    assert [a[0] for a in world.agents] == [C, X, X] and doc["trials"][2]["tiebreak"] and doc["state"] == "done"
+    assert [a[0] for a in world.agents] == [C, X] and doc["state"] == "done" and len(doc["trials"]) == 2
+
+
+def test_added_trials_run_with_their_own_picks_and_cap(ready):
+    ready.rewards = {"terminus-2": [0], C: [None]}
+    doc = add(ready, [LUNA, SONNET], max_cost_per_trial_usd=2)
+    assert sorted(ready.agents) == sorted([("terminus-2", "openai/gpt-6-luna", "low", 2), (C, SONNET["model"], "high", 2)])
+    assert doc["state"] == "done" and [x["extra"] for x in doc["trials"]] == [False, False, True, True]
+    with ready.Session() as db:
+        found = api._trials(db, "s", doc)
+    assert mini.decide(found) == "submit" and found[2]["slot"] is None  # the crashed one does not count
+
+
+@pytest.mark.parametrize("picks,verdict,status", [
+    ([], "split", 400), ([LUNA] * 11, "split", 400), ([{**LUNA, "effort": "huge"}], "split", 400),
+    ([{**LUNA, "agent": C}], "split", 400), ([LUNA], None, 409),
+])
+def test_trials_that_cannot_be_added_are_refused(ready, picks, verdict, status):
+    ready.verdict = verdict
+    with pytest.raises(HTTPException) as error:
+        add(ready, picks)
+    assert error.value.status_code == status and ready.agents == []
 
 
 @pytest.mark.parametrize("gate", ["build", "oracle", "nop", "sufficiency"])
@@ -173,6 +233,7 @@ def test_codex_live_cost_prices_each_call_once():
 @pytest.mark.parametrize("rewards,gate,expected", [
     ((0, 0), "passed", "submit"),  # both agents failing is the good outcome, never a red row
     ((1, 1), "passed", "easy"),
+    ((1, 0), "passed", "split"),
     ((0, None), "passed", "stopped"),
     ((0, 0), "failed", "stopped"),  # a gate that is red now takes the verdict away
 ])
@@ -271,17 +332,17 @@ def test_only_the_second_model_is_asked_again_when_it_could_not_answer(world):
     assert world.run()["state"] == "done" and world.started == [] and len(world.second) == 1
 
 
-def test_changing_one_agent_repeats_only_that_one_and_drops_the_old_extra_run(world):
-    world.rewards = {C: [1, 0], X: [0]}
-    assert len(world.run()["trials"]) == 3
-    world.agents.clear()
+def test_changing_one_agent_repeats_only_that_one_and_keeps_added_trials(ready):
+    ready.rewards = {C: [1]}
+    add(ready, [SONNET])
+    ready.agents.clear()
     options = api.default_options()
-    options["agents"][1] = {"agent": "terminus-2", "model": "openai/gpt-6-luna", "effort": "low"}
-    world.rewards = {"terminus-2": [1]}
-    set_doc(world, options=options)
-    doc = world.run()
-    assert [a[:3] for a in world.agents] == [("terminus-2", "openai/gpt-6-luna", "low")]
-    assert [(t["agent"], t["tiebreak"]) for t in doc["trials"]] == [(C, False), ("terminus-2", False)]
+    options["agents"][1] = LUNA
+    ready.rewards = {"terminus-2": [1]}
+    set_doc(ready, options=options)
+    doc = ready.run()
+    assert [a[:3] for a in ready.agents] == [("terminus-2", "openai/gpt-6-luna", "low")]
+    assert [(t["agent"], t["extra"]) for t in doc["trials"]] == [(C, False), (C, True), ("terminus-2", False)]
 
 
 def test_the_same_harness_can_run_in_both_places(world):

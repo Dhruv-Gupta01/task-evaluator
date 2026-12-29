@@ -81,8 +81,11 @@ def default_options() -> dict:
 
 def options_error(options: dict) -> str | None:
     """Why a run with these picks cannot start, or None. Checked before anything is spent."""
-    judges = [p for p in (options["judge"], options["second"]) if p]
-    for pick in [*judges, *options["agents"]]:
+    return _picks_error([p for p in (options["judge"], options["second"]) if p], options["agents"])
+
+
+def _picks_error(judges: list[dict], agents: list[dict]) -> str | None:
+    for pick in [*judges, *agents]:
         if pick["effort"] not in task_runner.REASONING_EFFORTS:
             return f"reasoning must be one of {', '.join(task_runner.REASONING_EFFORTS)}"
         if error := task_runner.valid_model_override("", pick["model"]):
@@ -98,7 +101,7 @@ def options_error(options: dict) -> str | None:
         provider = pick["model"].split("/", 1)[0]
         if not getattr(get_settings(), f"{provider}_api_key", None):
             return f"The model '{pick['model']}' needs {provider.upper()}_API_KEY in backend/.env."
-    for pick in options["agents"]:
+    for pick in agents:
         if pick["agent"] not in mini.HARNESSES:
             return f"the harness must be one of {', '.join(mini.HARNESSES)}"
         if error := task_runner._agent_config_error(pick["agent"], pick["model"]):
@@ -126,7 +129,7 @@ def _trials(db: Session, sid: str, doc: dict) -> list[dict]:
         if run is not None and run.reward == 1 and (report.get("cheat_patterns") or {}).get("suspicious"):
             notes.append("commands that can fake a pass were seen: read the log before trusting it")
         out.append({
-            **t, "slot": mini.slot_of(t), "label": mini.HARNESSES.get(t["agent"], t["agent"]), "result": submission_service.mini_result(run), "notes": notes, "cost_usd": costs.get(t["run_index"]),
+            **t, "slot": mini.slot_of(t), "extra": mini.is_extra(t), "label": mini.HARNESSES.get(t["agent"], t["agent"]), "result": submission_service.mini_result(run), "notes": notes, "cost_usd": costs.get(t["run_index"]),
             "started_at": run.started_at.isoformat() if run and run.started_at else None,
             "finished_at": run.finished_at.isoformat() if run and run.finished_at else None,
         })
@@ -228,14 +231,13 @@ def _why(db: Session, sid: str, gate: str, reason: str | None) -> str:
     return reason if reason and not reason.startswith("the card shows") else "open its log for the reason"
 
 
-async def _run_agents(db: Session, sid: str, doc: dict, slots: list[int], tiebreak: bool) -> None:
-    """One trial of each agent, side by side as far as the container limit allows."""
+async def _run_agents(db: Session, sid: str, doc: dict, picks: list[dict]) -> None:
+    """One trial per pick ({slot, extra, agent, model, effort}), side by side as far as the container limit allows."""
     new = []
-    for slot in slots:
-        pick = doc["options"]["agents"][slot]
+    for pick in picks:
         task_runner.add_pending_agent_rows(db, sid, 1)
         index = max(r.run_index for r in db.query(Run).filter_by(submission_id=sid, kind="agent"))
-        new.append({"slot": slot, **pick, "run_index": index, "tiebreak": tiebreak})
+        new.append({**pick, "run_index": index})
     doc["trials"] += new
     _save(db, sid, doc)
     await asyncio.gather(*(
@@ -259,11 +261,8 @@ async def run_mini(sid: str) -> None:
                 _stop(doc, gate, f"{label} did not pass: {reason}")
                 _save(db, sid, doc)
                 return
-        try:
-            stages_api._require_grader_isolation(sid, db)
-            stages_api._raise_if_over_budget(db, budget.exceeded_message(db))
-        except HTTPException as error:
-            _stop(doc, "agents", str(error.detail))
+        if blocked := _agents_blocked(db, sid):
+            _stop(doc, "agents", blocked)
             _save(db, sid, doc)
             return
 
@@ -271,20 +270,43 @@ async def run_mini(sid: str) -> None:
         kept = {t["run_index"] for t in trials}
         doc["trials"] = [t for t in doc["trials"] if t["run_index"] in kept]
         if missing := mini.missing_slots(trials):
-            await _run_agents(db, sid, doc, missing, tiebreak=False)
-        decision, again = mini.decide(_trials(db, sid, doc))
-        if again is not None:
-            await _run_agents(db, sid, doc, [again], tiebreak=True)
-            decision, _ = mini.decide(_trials(db, sid, doc))
-        if decision:
+            await _run_agents(db, sid, doc, [{"slot": s, "extra": False, **doc["options"]["agents"][s]} for s in missing])
+        if mini.decide(_trials(db, sid, doc)):
             doc["state"], doc["stop"] = "done", None
         else:
-            bad = [t["label"] for t in _trials(db, sid, doc) if t["result"] == mini.INVALID]
+            bad = [t["label"] for t in _trials(db, sid, doc) if t["result"] == mini.INVALID and not t["extra"]]
             _stop(doc, "agents", f"{' and '.join(bad)} gave no valid result (see the log). Run again repeats only that.")
         _save(db, sid, doc)
     except asyncio.CancelledError:
         raise  # the cancel endpoint writes the state
     except Exception as error:  # noqa: BLE001
+        db.rollback()
+        if doc is not None:
+            _stop(doc, "run", f"{type(error).__name__}: {error}")
+            _save(db, sid, doc)
+    finally:
+        db.close()
+
+
+def _agents_blocked(db: Session, sid: str) -> str | None:
+    try:
+        stages_api._require_grader_isolation(sid, db)
+        stages_api._raise_if_over_budget(db, budget.exceeded_message(db))
+    except HTTPException as error:
+        return str(error.detail)
+    return None
+
+
+async def run_added(sid: str, picks: list[dict]) -> None:
+    """The trials a person added after the first two. One with no valid result just does not count."""
+    db = SessionLocal()
+    doc = None
+    try:
+        doc = mini.read_state(_row(db, sid).logs)
+        await _run_agents(db, sid, doc, [{"slot": None, "extra": True, **p} for p in picks])
+        doc["state"], doc["stop"] = "done", None
+        _save(db, sid, doc)
+    except Exception as error:  # noqa: BLE001 - a cancel is not an Exception; its endpoint writes the state
         db.rollback()
         if doc is not None:
             _stop(doc, "run", f"{type(error).__name__}: {error}")
@@ -327,7 +349,7 @@ def get_mini(submission_id: str, db: Session = Depends(get_db)) -> dict:
     return {
         "task_name": submission.task_name, "state": doc["state"], "stop": doc["stop"], "cost_cap": doc["cost_cap"],
         "gates": gates, "trials": trials,
-        "decision": None if red or doc["state"] == "running" else mini.decide(trials)[0],
+        "decision": None if red or doc["state"] == "running" else mini.decide(trials),
         # `options` are the last run's picks (the defaults before the first run), so Run again repeats the same run.
         "options": doc.get("options") or default_options(), "defaults": default_options(),
         "choices": {
@@ -335,6 +357,36 @@ def get_mini(submission_id: str, db: Session = Depends(get_db)) -> dict:
             "judges": JUDGES, "efforts": list(task_runner.REASONING_EFFORTS),
         },
     }
+
+
+def _check_cap(cap: float | None) -> None:
+    if cap is not None and not 0 <= cap <= 10_000:
+        raise HTTPException(status_code=400, detail="max_cost_per_trial_usd must be between 0 and 10000")
+
+
+@router.post("/submissions/{submission_id}/mini/trials", status_code=202)
+async def add_mini_trials(
+    submission_id: str, picks: list[AgentPick], max_cost_per_trial_usd: float | None = None,
+    db: Session = Depends(get_db),
+) -> dict[str, str]:
+    """Adds one trial per pick to a run whose gates passed and whose first two trials have a result."""
+    if not 1 <= len(picks) <= mini.MAX_ADDED:
+        raise HTTPException(status_code=400, detail=f"add between 1 and {mini.MAX_ADDED} trials at a time")
+    _check_cap(max_cost_per_trial_usd)
+    if task_queue.is_running(f"{submission_id}:mini"):
+        raise HTTPException(status_code=409, detail="already running")
+    if not get_mini(submission_id, db)["decision"]:
+        raise HTTPException(status_code=409, detail="the gates and the first two agent trials must finish first")
+    chosen = [p.model_dump() for p in picks]
+    if problem := _picks_error([], chosen):
+        raise HTTPException(status_code=400, detail=problem)
+    if blocked := _agents_blocked(db, submission_id):
+        raise HTTPException(status_code=409, detail=blocked)
+    doc = mini.read_state(_row(db, submission_id).logs)
+    doc["state"], doc["stop"], doc["cost_cap"] = "running", None, max_cost_per_trial_usd or None
+    _save(db, submission_id, doc)
+    await task_queue.submit(f"{submission_id}:mini", run_added(submission_id, chosen))
+    return {"status": "started"}
 
 
 @router.post("/submissions/{submission_id}/mini/start", status_code=202)
@@ -347,8 +399,7 @@ async def start_mini(
     _submission(db, submission_id)
     if task_queue.is_running(f"{submission_id}:mini"):
         raise HTTPException(status_code=409, detail="already running")
-    if max_cost_per_trial_usd is not None and not 0 <= max_cost_per_trial_usd <= 10_000:
-        raise HTTPException(status_code=400, detail="max_cost_per_trial_usd must be between 0 and 10000")
+    _check_cap(max_cost_per_trial_usd)
     picked = options.model_dump() if options else default_options()
     if problem := options_error(picked):
         raise HTTPException(status_code=400, detail=problem)

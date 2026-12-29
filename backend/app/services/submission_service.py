@@ -902,7 +902,7 @@ def mini_result(run: Run | None) -> str:
 
 
 def _mini_verdict(submission: Submission, gates: list[str]) -> str | None:
-    """The list page's verdict: submit | easy | running | stopped, or None when the mini run was never started."""
+    """The list page's verdict: submit | easy | split | running | stopped, or None when the mini run was never started."""
     row = _get_run(submission, mini.KIND)
     doc = mini.read_state(row.logs) if row else None
     if doc is None:
@@ -910,7 +910,7 @@ def _mini_verdict(submission: Submission, gates: list[str]) -> str | None:
     if doc["state"] == "running":
         return "running" if row.status == "running" else "stopped"
     agents = {r.run_index: r for r in submission.runs if r.kind == "agent"}
-    decision = mini.decide([{**t, "result": mini_result(agents.get(t["run_index"]))} for t in doc["trials"]])[0]
+    decision = mini.decide([{**t, "result": mini_result(agents.get(t["run_index"]))} for t in doc["trials"]])
     return decision if decision and all(g == "passed" for g in gates) else "stopped"
 
 

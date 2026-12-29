@@ -31,6 +31,7 @@ const COLUMNS: { key: keyof SubmissionListItem; label: string; name: string }[] 
 const VERDICT: Record<string, { word: string; state: State }> = {
   submit: { word: "Submit", state: "pass" },
   easy: { word: "Too easy", state: "fail" },
+  split: { word: "Split", state: "look" },
   running: { word: "Running", state: "live" },
   stopped: { word: "No verdict", state: "look" },
 };

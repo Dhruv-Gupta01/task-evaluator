@@ -633,7 +633,7 @@ class SubmissionListItem(BaseModel):
     sufficiency_status: StageStatus
     leakage_scan_status: StageStatus
     review_report_status: StageStatus
-    mini: str | None = None  # submit | easy | running | stopped; None = the mini run was never started
+    mini: str | None = None  # submit | easy | split | running | stopped; None = the mini run was never started
 
 
 class UploadResponse(BaseModel):
