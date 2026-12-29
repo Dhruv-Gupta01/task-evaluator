@@ -15,7 +15,7 @@ class Settings(BaseSettings):
 
     database_url: str = "postgresql+psycopg://taskeval:taskeval@localhost:5433/taskeval"
     storage_dir: Path = Path(__file__).resolve().parent.parent / "storage"
-    cors_origins: list[str] = ["http://localhost:8080", "http://localhost:5173"]
+    cors_origins: list[str] = ["http://localhost:8080", "http://localhost:5173", "http://localhost:8081"]
 
     # LLM provider config (env-driven, swappable without code changes)
     llm_provider: str = "fireworks"  # anthropic | openai | gemini | groq | fireworks
@@ -108,6 +108,12 @@ class Settings(BaseSettings):
     # pass raises Results review rule 15.36.
     second_agent_model: str = "openai/gpt-6-luna"
     cheap_agent_model: str = "anthropic/claude-haiku-5-5"
+    # Mini version (services/mini.py): the two agent runs that decide a task. Both agents install themselves and
+    # run INSIDE the task container, so that provider's key is in the container while the trial runs.
+    mini_claude_model: str = "anthropic/claude-fable-5-2"
+    mini_claude_effort: str = "max"
+    mini_codex_model: str = "openai/gpt-6.3-astra"
+    mini_codex_effort: str = "max"
     agent_reasoning_effort: str = ""  # e.g. low | medium | high; empty = model default
     # Largest reply an OpenAI agent model may write in one turn (Terminus-2's model_info). A model that gets stuck
     # repeating characters writes until this limit, and Terminus-2 then resends the cut-off reply with the whole

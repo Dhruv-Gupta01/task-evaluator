@@ -6,7 +6,7 @@ from sqlalchemy import text
 
 from app.config import get_settings
 from app.db import Base, engine
-from app.routers import pipeline, submissions
+from app.routers import mini, pipeline, submissions
 from app.services import docker_orchestrator, task_runner
 
 settings = get_settings()
@@ -57,6 +57,7 @@ app.add_middleware(
 
 app.include_router(submissions.router)
 app.include_router(pipeline.router)
+app.include_router(mini.router)
 
 
 @app.get("/health")

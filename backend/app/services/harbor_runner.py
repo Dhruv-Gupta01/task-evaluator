@@ -577,6 +577,48 @@ def _live_cost_from_files(trial_dir: Path, model: str | None) -> float | None:
     return None
 
 
+# Codex keeps its session file in the container until the trial ends, so a running trial's usage needs docker exec.
+_CODEX_SESSION_SCRIPT = (
+    "f=$(ls -t /installed-agent/codex-home/sessions/*/*/*/rollout-*.jsonl 2>/dev/null | head -1); "
+    "[ -n \"$f\" ] && grep '\"total_token_usage\"' \"$f\""
+)
+
+
+def codex_cost_from_rollout(text: str, model: str | None) -> float | None:
+    """Cost so far from Codex's token_count events. Each call is priced on its own (`last_token_usage`), because
+    long prompts have a higher rate per call; an event repeated with the same running total is one call."""
+    total, seen = None, None
+    for line in text.splitlines():
+        try:
+            info = json.loads(line)["payload"]["info"]
+            running, call = info["total_token_usage"], info["last_token_usage"]
+        except (KeyError, TypeError, ValueError):
+            continue
+        if running == seen:
+            continue
+        seen = running
+        cost = _cost_from_tokens(
+            model, call.get("input_tokens") or 0, call.get("cached_input_tokens") or 0,
+            call.get("output_tokens") or 0, call.get("cache_write_input_tokens") or 0,
+        )
+        if cost is not None:
+            total = (total or 0.0) + cost
+    return total
+
+
+def _live_cost_from_container(trial_dir: Path, model: str | None) -> float | None:
+    """Blocking (docker CLI); run it in a thread."""
+    try:
+        for cid in _trial_container_ids(trial_dir):
+            out = subprocess.run(["docker", "exec", cid, "sh", "-c", _CODEX_SESSION_SCRIPT],
+                                 capture_output=True, text=True, timeout=20).stdout
+            if out and (cost := codex_cost_from_rollout(out, model)) is not None:
+                return cost
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return None
+
+
 def _trial_container_ids(trial_dir: Path, include_stopped: bool = False) -> list[str]:
     """Ids of the containers of one trial. Harbor names a trial's compose
     project after the lowercased trial directory plus a suffix ("<trial>__env"
@@ -1405,9 +1447,12 @@ async def _run_job(
             if trial_dir in finished:
                 continue
             cost = _live_cost_from_files(trial_dir, model)
+            in_container = None
+            if cost is None and agent == "codex":
+                cost = in_container = await asyncio.to_thread(_live_cost_from_container, trial_dir, model)
             if cost is not None:
                 live_costs[trial_dir] = cost
-            live = _live_total(trial_dir, model)
+            live = in_container if in_container is not None else _live_total(trial_dir, model)
             if live is not None:
                 total += live
         if total >= cost_cap_usd:

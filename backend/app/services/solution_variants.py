@@ -1,4 +1,5 @@
-"""At least two different correct solutions per task (authors: docs/oracle-solutions.md).
+"""The Oracle's correct solutions. MINI VERSION: one is enough. A task that declares none runs solve.sh as it is; one
+that declares several runs only the first (`oracle_values`). The full version asks for two (docs/oracle-solutions.md).
 
 The Harbor convention: `solution/solve.sh` reads `$SOLUTION` and picks one of several solutions, and the Oracle
 is run with `--ae SOLUTION=<value>`. A task declares its correct values in `[metadata] oracle_solutions`; they are
@@ -15,7 +16,7 @@ from pathlib import Path
 
 ENV = "SOLUTION"
 KEY = "oracle_solutions"
-MIN_VALUES, MAX_VALUES = 2, 10
+MIN_VALUES, MAX_VALUES = 1, 10
 MIN_RUNS = 3  # each solution must score 1 this many times before the Oracle gate opens
 _VALUE_RE = re.compile(r"[A-Za-z0-9_.\-]{1,40}")
 _READS_RE = re.compile(r"\$\{?SOLUTION\b|environ(?:\.get)?[\[(]\s*['\"]SOLUTION['\"]|getenv\(\s*['\"]SOLUTION['\"]")
@@ -35,6 +36,11 @@ def declared_values(task_root: Path) -> list[str]:
     if not isinstance(values, list) or not all(isinstance(v, str) and _VALUE_RE.fullmatch(v) for v in values):
         return []
     return list(dict.fromkeys(values))[:MAX_VALUES]
+
+
+def oracle_values(task_root: Path) -> list[str | None]:
+    """What the Oracle runs: the first declared solution, or [None] (solve.sh with SOLUTION unset)."""
+    return list(declared_values(task_root)[:1]) or [None]
 
 
 def _code(text: str) -> str:
@@ -73,11 +79,10 @@ def _identical_values(task_root: Path, values: list[str]) -> list[str]:
 def problems(task_root: Path) -> list[str]:
     values = declared_values(task_root)
     found = []
-    if len(values) < MIN_VALUES:
-        found.append(
-            f"task.toml must declare at least {MIN_VALUES} correct solutions as `[metadata] {KEY} = [\"1\", \"2\"]` "
-            "(distinct values; letters, digits, _ . -)"
-        )
+    if not values:
+        if (_toml(task_root).get("metadata") or {}).get(KEY):  # present but unusable
+            return [f"`[metadata] {KEY}` must be a list of names (letters, digits, _ . -), or be left out"]
+        return []  # nothing declared: solve.sh is the one solution
     solution = task_root / "solution"
     reads = solution.is_dir() and any(
         _READS_RE.search(p.read_text(errors="ignore")) for p in solution.rglob("*") if p.is_file() and p.stat().st_size < 1_000_000
@@ -95,7 +100,7 @@ def identical(task_root: Path) -> list[str]:
     reordered lines are not caught; identical code is all this check claims."""
     found = []
     values = declared_values(task_root)
-    if len(values) >= MIN_VALUES and (same := _identical_values(task_root, values)):
+    if len(values) > 1 and (same := _identical_values(task_root, values)):
         found.append(f"SOLUTION={same[0]} and SOLUTION={same[1]} run the same code")
     solution = task_root / "solution"
     seen: dict[str, str] = {}
@@ -187,7 +192,7 @@ def unused_edit(task_root: Path, value: str, file: str, find: str) -> str | None
 def check_identical_solutions(task_root: Path, report) -> None:
     found = identical(task_root)
     if found:
-        report.add("identical_solutions", "fail",
+        report.add("identical_solutions", "warn",
                    "; ".join(found) + ". Two copies of one solution are not two solutions (docs/oracle-solutions.md).")
     else:
         report.add("identical_solutions", "info", "No two solutions are the same code. Renamed or reordered code is not detected.")
@@ -200,11 +205,11 @@ def check_oracle_solutions(task_root: Path, report) -> None:
     else:
         report.add(
             "oracle_solutions", "info",
-            f"Declared correct solutions: {', '.join(declared_values(task_root))}. The Oracle runs each at least {MIN_RUNS} times; "
+            f"The Oracle runs one solution ({oracle_values(task_root)[0] or 'solve.sh'}) at least {MIN_RUNS} times; "
             "every run must score 1.",
         )
 
 
 def oracle_problems(task_root: Path) -> list[str]:
     """Everything that stops this task's Oracle from being a gate at all."""
-    return problems(task_root) + identical(task_root)
+    return problems(task_root)

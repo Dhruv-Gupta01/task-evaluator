@@ -5,6 +5,9 @@ check, every probe, what each one needs and costs, and what it does not cover. I
 up in. For setup read the [README](../README.md); for running and maintaining the platform read
 [HANDOVER.md](HANDOVER.md); for the reasons behind a design choice read `CLAUDE.md` in the repo root.
 
+**Branch `mini`:** what it adds and changes (one Oracle solution, Claude Code and Codex trials, one verdict) is in
+[MINI.md](MINI.md); this file describes the full version.
+
 Contents:
 
 1. [What the platform is](#1-what-the-platform-is)

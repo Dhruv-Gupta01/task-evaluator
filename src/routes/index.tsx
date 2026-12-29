@@ -5,7 +5,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 
 import { IdeaReviewCard } from "@/components/IdeaReviewCard";
-import { ConsoleButton, FILL, Spinner, StatusGlyph } from "@/components/console/primitives";
+import { ConsoleButton, FILL, Spinner, StatusGlyph, TEXT } from "@/components/console/primitives";
 import { api, type StageStatus, type SubmissionListItem } from "@/lib/api";
 import { STATE_WORD, type State } from "@/lib/console/stages";
 import { useConsoleTheme } from "@/lib/console/theme";
@@ -26,12 +26,14 @@ const COLUMNS: { key: keyof SubmissionListItem; label: string; name: string }[] 
   { key: "oracle_status", label: "Orc", name: "Oracle" },
   { key: "nop_status", label: "Nop", name: "Nop" },
   { key: "sufficiency_status", label: "Suf", name: "Instruction Sufficiency" },
-  { key: "agent_status", label: "Agt", name: "Agent Trials" },
-  { key: "leakage_scan_status", label: "Lk", name: "Leakage Scan" },
-  { key: "review_report_status", label: "Rpt", name: "Review Report" },
 ];
-// The five gates; the leakage scan and the report are advisory.
-const GATES = COLUMNS.slice(0, 5);
+// Agent Trials, the fifth gate, is the verdict: two agents failing is the good outcome, not a red mark.
+const VERDICT: Record<string, { word: string; state: State }> = {
+  submit: { word: "Submit", state: "pass" },
+  easy: { word: "Too easy", state: "fail" },
+  running: { word: "Running", state: "live" },
+  stopped: { word: "No verdict", state: "look" },
+};
 const HISTORY = 14;
 
 const TO_STATE: Record<StageStatus, State> = {
@@ -44,18 +46,17 @@ const TO_STATE: Record<StageStatus, State> = {
 
 function overall(s: SubmissionListItem): State {
   const states = COLUMNS.map((c) => TO_STATE[s[c.key] as StageStatus]);
-  if (states.includes("live")) return "live";
-  if (GATES.some((c) => s[c.key] === "failed")) return "fail";
-  if (GATES.every((c) => s[c.key] === "passed")) return "pass";
-  return "idle";
+  if (s.mini === "running" || states.includes("live")) return "live";
+  if (states.includes("fail")) return "fail";
+  return s.mini ? VERDICT[s.mini].state : "idle";
 }
 
 const OVERALL_WORD: Record<State, string> = {
-  pass: "all five gates passed",
-  fail: "a gate failed",
+  pass: "submit",
+  fail: "a gate failed, or too easy",
   live: "running",
-  look: "needs a look",
-  idle: "not every gate has run",
+  look: "no verdict",
+  idle: "not run",
 };
 
 function ago(iso: string, now: number) {
@@ -94,7 +95,7 @@ function SubmissionsPage() {
     onSuccess: ({ id }) => {
       toast.success("Uploaded");
       void qc.invalidateQueries({ queryKey: ["submissions"] });
-      void navigate({ to: "/submissions/$id", params: { id } });
+      void navigate({ to: "/mini/$id", params: { id } });
     },
     onError: (e: Error) => toast.error(`Upload failed: ${e.message}`),
   });
@@ -250,6 +251,7 @@ function SubmissionsPage() {
                   {c.label}
                 </span>
               ))}
+              <span role="columnheader">Verdict</span>
               <span role="columnheader" title="Every upload of the task, oldest on the left">
                 History
               </span>
@@ -272,8 +274,8 @@ function SubmissionsPage() {
           </div>
         )}
         <p className="mt-3 text-xs text-ink-4">
-          Drop a task zip anywhere on this page to upload it. Gates: Build, Oracle, Nop,
-          Sufficiency, Agent Trials; Leakage Scan and Review Report are advisory.
+          Drop a task zip anywhere on this page to upload it. A task qualifies when Build, Oracle,
+          Nop and Sufficiency pass and neither Claude Code nor Codex solves it.
         </p>
       </main>
 
@@ -304,7 +306,7 @@ function Row({
       role="row"
       onClick={onClick}
       className={cn(
-        "grid grid-cols-[minmax(0,1fr)_76px_72px_repeat(7,30px)_148px] items-center gap-x-2 px-3",
+        "grid grid-cols-[minmax(0,1fr)_76px_72px_repeat(4,30px)_96px_148px] items-center gap-x-2 px-3",
         head
           ? "h-8 border-b text-[11px] font-medium uppercase tracking-wide text-ink-4"
           : child
@@ -331,7 +333,7 @@ function TaskRows({
 }) {
   const navigate = useNavigate();
   const [latest, ...older] = task.uploads;
-  const go = (id: string) => navigate({ to: "/submissions/$id", params: { id } });
+  const go = (id: string) => navigate({ to: "/mini/$id", params: { id } });
   return (
     <div role="rowgroup" className="border-b last:border-b-0">
       <Row onClick={() => go(latest.id)}>
@@ -353,7 +355,7 @@ function TaskRows({
             <span className="w-6 shrink-0" />
           )}
           <Link
-            to="/submissions/$id"
+            to="/mini/$id"
             params={{ id: latest.id }}
             onClick={(e) => e.stopPropagation()}
             className="truncate font-medium text-ink"
@@ -372,7 +374,7 @@ function TaskRows({
           <Row key={u.id} child onClick={() => go(u.id)}>
             <span role="cell" className="truncate pl-7 text-xs">
               <Link
-                to="/submissions/$id"
+                to="/mini/$id"
                 params={{ id: u.id }}
                 onClick={(e) => e.stopPropagation()}
                 className="hover:text-ink"
@@ -414,6 +416,12 @@ function UploadCells({ s, now }: { s: SubmissionListItem; now: number }) {
           </span>
         );
       })}
+      <span
+        role="cell"
+        className={cn("text-xs", s.mini ? TEXT[VERDICT[s.mini].state] : "text-ink-4")}
+      >
+        {s.mini ? VERDICT[s.mini].word : "—"}
+      </span>
     </>
   );
 }

@@ -8,7 +8,7 @@ from app.config import get_settings
 from sqlalchemy.orm import object_session
 
 from app.models import LlmSpend, Run, Submission
-from app.services import ai_audit, ai_detection, ai_judge, cheat_patterns, cost_tables, ctrf_validation, grader_isolation, image_inventory, instruction_style, network_policy, result_rules, second_opinion, solution_variants, verifier_report, versions, web_use
+from app.services import ai_audit, ai_detection, ai_judge, cheat_patterns, cost_tables, ctrf_validation, grader_isolation, image_inventory, instruction_style, mini, network_policy, result_rules, second_opinion, solution_variants, verifier_report, versions, web_use
 from app.services.harbor_runner import CODEX_BAKE_NOTE_MARKER
 from app.services.task_config import TaskConfig
 from app.services.tier2 import memory as tier2_memory
@@ -218,11 +218,11 @@ def _oracle_solutions(submission: Submission, oracle_runs: list[Run]) -> tuple[l
     if root is None or not root.is_dir():
         return [], "the task files are not available"
     out = []
-    for value in solution_variants.declared_values(root):
+    for value in solution_variants.oracle_values(root):
         mine = [r for r in oracle_runs if r.solution == value]
         # a run counts only with a usable test report (gap 2; runs recorded before the check are not judged)
         good = sum(1 for r in mine if r.reward == 1 and ctrf_validation.report_ok(_verifier(r)) is not False)
-        out.append(OracleSolution(value=value, runs=len(mine), passed_runs=good,
+        out.append(OracleSolution(value=value or "solve.sh", runs=len(mine), passed_runs=good,
                                   passed=good >= solution_variants.MIN_RUNS and good == len(mine)))
     found = solution_variants.oracle_problems(root)
     if found:
@@ -236,7 +236,7 @@ def _oracle_solution_lines(schema) -> list[str]:
     if not oracle.solutions and not oracle.solutions_note:
         return []
     per = "; ".join(f"SOLUTION={s.value}: {s.passed_runs} of {s.runs} runs passed" for s in oracle.solutions)
-    line = f"- Oracle solutions (at least 2 required): {per or 'none declared'}"
+    line = f"- Oracle solution: {per or 'none declared'}"
     lines = [line + (f" -- gate closed: {oracle.solutions_note}" if oracle.all_passed is not True and oracle.solutions_note else "")]
     if oracle.report_problems:
         lines.append("- Oracle runs with an unusable test report (ctrf.json; they do not count, as in Terminal-Bench's own "
@@ -890,21 +890,49 @@ def to_schema(submission: Submission) -> SubmissionSchema:
     )
 
 
+def mini_result(run: Run | None) -> str:
+    """One agent run as the mini version counts it: pass, fail, running, or invalid (no usable result)."""
+    if run is None:
+        return mini.INVALID
+    if run.status in ("pending", "running"):
+        return mini.RUNNING
+    if run.reward is None or _is_grader_error(run) or _has_no_valid_reward(run):
+        return mini.INVALID
+    return mini.PASS if run.reward == 1 else mini.FAIL
+
+
+def _mini_verdict(submission: Submission, gates: list[str]) -> str | None:
+    """The list page's verdict: submit | easy | running | stopped, or None when the mini run was never started."""
+    row = _get_run(submission, mini.KIND)
+    doc = mini.read_state(row.logs) if row else None
+    if doc is None:
+        return None
+    if doc["state"] == "running":
+        return "running" if row.status == "running" else "stopped"
+    agents = {r.run_index: r for r in submission.runs if r.kind == "agent"}
+    decision = mini.decide([{**t, "result": mini_result(agents.get(t["run_index"]))} for t in doc["trials"]])[0]
+    return decision if decision and all(g == "passed" for g in gates) else "stopped"
+
+
 def to_list_item(submission: Submission) -> SubmissionListItem:
     nop_run = _get_run(submission, "nop")
     sufficiency_run = _get_run(submission, "sufficiency")
     leakage_scan_run = _get_run(submission, "leakage_scan")
     review_report_run = _get_run(submission, "review_report")
     agent_trials = _agent_trials_result(submission)
+    oracle_status = _oracle_runs_result(submission).status
+    nop_status = _nop_stage_result(nop_run).status
+    sufficiency_status = _sufficiency_result(sufficiency_run, _get_run(submission, second_opinion.SUFFICIENCY)).status
     return SubmissionListItem(
         id=submission.id,
         task_name=submission.task_name,
         uploaded_at=submission.uploaded_at,
         build_status=submission.build_status,  # type: ignore[arg-type]
-        oracle_status=_oracle_runs_result(submission).status,
-        nop_status=_nop_stage_result(nop_run).status,
+        oracle_status=oracle_status,
+        nop_status=nop_status,
         agent_status=agent_trials.status,
-        sufficiency_status=_sufficiency_result(sufficiency_run, _get_run(submission, second_opinion.SUFFICIENCY)).status,
+        sufficiency_status=sufficiency_status,
+        mini=_mini_verdict(submission, [submission.build_status, oracle_status, nop_status, sufficiency_status]),
         leakage_scan_status=(leakage_scan_run.status if leakage_scan_run else "not-run"),  # type: ignore[arg-type]
         review_report_status=(review_report_run.status if review_report_run else "not-run"),  # type: ignore[arg-type]
     )

@@ -154,7 +154,7 @@ def test_a_missing_provider_key_is_named(monkeypatch):
     monkeypatch.setattr(s, "anthropic_api_key", "k")
     assert "OPENAI_API_KEY" in task_runner._agent_config_error(T2, "openai/gpt-6-luna")
     assert task_runner._agent_config_error(T2, "anthropic/claude-haiku-5-5") is None
-    assert task_runner._agent_config_error("codex", None) == "agent must be terminus-2"
+    assert task_runner._agent_config_error("other-agent", None) == "agent must be terminus-2"
 
 
 def test_the_endpoint_checks_its_arguments(monkeypatch):

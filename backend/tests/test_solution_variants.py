@@ -1,7 +1,5 @@
-"""At least two different correct solutions per task (docs/oracle-solutions.md).
-
-The task declares them in `[metadata] oracle_solutions`; solve.sh picks one through $SOLUTION. The Oracle runs
-every declared solution at least 3 times, and the later stages stay closed until all of them pass.
+"""MINI VERSION: one correct solution is enough. The Oracle runs solve.sh as it is, or the first value of
+`[metadata] oracle_solutions` when the task declares some, at least 3 times; the later stages stay closed until all pass.
 """
 import asyncio
 import json
@@ -43,14 +41,19 @@ def check(root):
     return {r.name: (r.severity, r.message) for r in report.results}["oracle_solutions"]
 
 
-def test_two_declared_different_solutions_pass_the_static_check(tmp_path):
+def test_two_declared_solutions_pass_and_only_the_first_is_run(tmp_path):
     severity, message = check(task(tmp_path))
-    assert severity == "info" and "1, 2" in message
-    assert sv.declared_values(task(tmp_path / "b")) == ["1", "2"]
+    assert severity == "info" and "one solution (1)" in message
+    assert sv.declared_values(task(tmp_path / "b")) == ["1", "2"] and sv.oracle_values(task(tmp_path / "c")) == ["1"]
 
 
-@pytest.mark.parametrize("declared", [None, "[]", '["1"]', '["1", "1"]', '"1,2"', '["1", "b a d"]'])
-def test_fewer_than_two_usable_values_fails(tmp_path, declared):
+@pytest.mark.parametrize("declared", [None, "[]", '["1"]', '["1", "1"]'])
+def test_one_solution_or_none_declared_is_enough(tmp_path, declared):
+    assert check(task(tmp_path, declared=declared))[0] == "info"
+
+
+@pytest.mark.parametrize("declared", ['"1,2"', '["1", "b a d"]'])
+def test_a_list_that_cannot_be_used_fails(tmp_path, declared):
     severity, message = check(task(tmp_path, declared=declared))
     assert severity == "fail" and "oracle_solutions" in message
 
@@ -70,19 +73,19 @@ def identical(root):
 def test_two_values_that_run_the_same_script_text_are_not_different(tmp_path):
     same = {**TWO, "solution/solve_2.sh": TWO["solution/solve_1.sh"] + "# another comment\n\n"}
     severity, message = identical(task(tmp_path, files=same))
-    assert severity == "fail" and "same code" in message
+    assert severity == "warn" and "same code" in message
 
 
 def test_two_arms_running_the_same_command_are_not_different(tmp_path):
     same = {**TWO, "solution/solve.sh": CASE.replace("solve_2.sh", "solve_1.sh")}
-    assert identical(task(tmp_path, files=same))[0] == "fail"
+    assert identical(task(tmp_path, files=same))[0] == "warn"
 
 
-def test_two_solution_files_with_the_same_code_fail_even_without_a_case(tmp_path):
+def test_two_solution_files_with_the_same_code_warn_even_without_a_case(tmp_path):
     files = {"solution/solve.sh": 'bash "/solution/solve_${SOLUTION:-1}.sh"\n',
              "solution/solve_1.sh": "echo a > /app/o\n", "solution/solve_2.sh": "# other comment\necho a > /app/o\n"}
     severity, message = identical(task(tmp_path, files=files))
-    assert severity == "fail" and "solve_1.sh" in message and "solve_2.sh" in message
+    assert severity == "warn" and "solve_1.sh" in message and "solve_2.sh" in message
 
 
 def test_different_solutions_are_not_flagged(tmp_path):
@@ -116,49 +119,47 @@ def oracle(client):
     return client.get("/submissions/s1").json()["oracle"]
 
 
-ALL_GOOD = [("1", 1)] * 3 + [("2", 1)] * 3
+ALL_GOOD = [("1", 1)] * 3
 
 
-def test_the_oracle_endpoint_queues_every_declared_solution_three_times(env):
+def test_the_oracle_endpoint_queues_the_first_declared_solution_three_times(env):
     client, root, Session = env
     declare(root)
     assert client.post("/submissions/s1/oracle").status_code == 202
     with Session() as db:
         rows = db.query(Run).filter_by(kind="oracle").order_by(Run.run_index).all()
-        assert [r.solution for r in rows] == ["1", "1", "1", "2", "2", "2"]
+        assert [r.solution for r in rows] == ["1", "1", "1"]
 
 
-def test_the_oracle_refuses_a_task_with_one_solution_and_fewer_than_three_runs(env):
-    client, root, _ = env
-    refused = client.post("/submissions/s1/oracle")
-    assert refused.status_code == 400 and "oracle_solutions" in refused.json()["detail"]
-    declare(root)
+def test_a_task_that_declares_nothing_runs_solve_sh_and_fewer_than_three_runs_are_refused(env):
+    client, _, Session = env
     assert client.post("/submissions/s1/oracle?n=2").status_code == 400
+    assert client.post("/submissions/s1/oracle").status_code == 202
+    with Session() as db:
+        assert [r.solution for r in db.query(Run).filter_by(kind="oracle")] == [None, None, None]
 
 
-def test_identical_solutions_are_refused_by_the_oracle(env):
+def test_identical_solutions_do_not_stop_the_oracle(env):
     client, root, _ = env
     declare(root)
     (root / "solution/solve_2.sh").write_text((root / "solution/solve_1.sh").read_text())
-    refused = client.post("/submissions/s1/oracle")
-    assert refused.status_code == 400 and "same code" in refused.json()["detail"]
+    assert client.post("/submissions/s1/oracle").status_code == 202
 
 
-def test_all_solutions_passing_three_times_opens_the_gate(env):
+def test_the_solution_passing_three_times_opens_the_gate(env):
     client, root, Session = env
     declare(root)
     add_runs(Session, ALL_GOOD)
     result = oracle(client)
     assert result["status"] == "passed" and result["all_passed"] is True
-    assert [(s["value"], s["passed_runs"], s["passed"]) for s in result["solutions"]] == [("1", 3, True), ("2", 3, True)]
+    assert [(s["value"], s["passed_runs"], s["passed"]) for s in result["solutions"]] == [("1", 3, True)]
     assert client.post("/submissions/s1/nop").status_code == 202
     assert client.post("/submissions/s1/agent-trials?n=1").status_code == 202
 
 
 @pytest.mark.parametrize("rows", [
-    [("1", 1)] * 3,                                   # the second solution never ran
-    [("1", 1)] * 3 + [("2", 1)] * 2,                  # only twice
-    [("1", 1)] * 3 + [("2", 1), ("2", 0), ("2", 1)],  # one failure
+    [("1", 1)] * 2,                 # only twice
+    [("1", 1), ("1", 0), ("1", 1)],  # one failure
     [(None, 1)] * 6,                                  # runs from before solutions were recorded
 ])
 def test_anything_less_keeps_the_gate_and_the_later_stages_closed(env, rows):
@@ -172,18 +173,19 @@ def test_anything_less_keeps_the_gate_and_the_later_stages_closed(env, rows):
         assert response.status_code == 400 and "Oracle" in response.json()["detail"], path
 
 
-def test_a_task_with_one_solution_never_passes_the_oracle(env):
+def test_a_task_that_declares_nothing_passes_on_solve_sh(env):
     client, _, Session = env
     add_runs(Session, [(None, 1)] * 3)
-    assert oracle(client)["status"] == "failed"
+    result = oracle(client)
+    assert result["status"] == "passed" and result["solutions"][0]["value"] == "solve.sh"
 
 
-def test_the_evidence_says_which_solution_did_not_pass(env):
+def test_the_evidence_says_the_solution_did_not_pass(env):
     client, root, Session = env
     declare(root)
-    add_runs(Session, [("1", 1)] * 3 + [("2", 0)] * 3)
+    add_runs(Session, [("1", 0)] * 3)
     summary = client.get("/submissions/s1/evidence").json()["summary_markdown"]
-    assert "SOLUTION=2: 0 of 3" in summary
+    assert "SOLUTION=1: 0 of 3" in summary
 
 
 def test_the_runner_passes_each_rows_solution_to_the_oracle(env, monkeypatch):
@@ -203,8 +205,8 @@ def test_the_runner_passes_each_rows_solution_to_the_oracle(env, monkeypatch):
 
     monkeypatch.setattr(task_runner.harbor_runner, "run_single", pretend)
     monkeypatch.setattr(task_runner, "_apply_trial_outcome", lambda run, o, gate=None: setattr(run, "reward", 1) or setattr(run, "status", "passed"))
-    asyncio.run(task_runner.run_oracle_trials("s1", 6))
-    assert seen == ["1", "1", "1", "2", "2", "2"]
+    asyncio.run(task_runner.run_oracle_trials("s1", 3))
+    assert seen == ["1", "1", "1"]
 
 
 # ---- Tier 1's patch check ----------------------------------------------------------------------------

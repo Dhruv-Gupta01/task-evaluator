@@ -111,7 +111,7 @@ def test_one_oracle_run_with_a_broken_report_keeps_the_gate_closed(tmp_path):
     result = ss._oracle_runs_result(submission(tmp_path / "b", oracle_runs(bad_one=4)))
     assert result.all_passed is False and result.status == "failed"
     assert result.report_problems == ["SOLUTION=2 run #5: No CTRF report found"]
-    assert [s.passed_runs for s in result.solutions] == [3, 2]
+    assert [s.passed_runs for s in result.solutions] == [3]  # mini: only the first solution is listed
 
 
 def test_runs_recorded_before_the_check_are_not_judged(tmp_path):

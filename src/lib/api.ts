@@ -1453,6 +1453,33 @@ export interface SubmissionListItem {
   sufficiency_status: StageStatus;
   leakage_scan_status: StageStatus;
   review_report_status: StageStatus;
+  // The mini version's verdict; null when its run was never started.
+  mini?: "submit" | "easy" | "running" | "stopped" | null;
+}
+
+// The mini version (backend services/mini.py, routers/mini.py).
+export interface MiniTrial {
+  agent: string;
+  model: string;
+  effort: string;
+  run_index: number;
+  tiebreak: boolean;
+  result: "pass" | "fail" | "invalid" | "running";
+  notes: string[];
+  cost_usd: number | null;
+  started_at: string | null;
+  finished_at: string | null;
+}
+
+export interface MiniRun {
+  task_name: string;
+  state: "not-run" | "running" | "stopped" | "done";
+  stop: { gate: string; reason: string } | null;
+  cost_cap: number | null;
+  gates: { key: string; label: string; state: string; reason: string | null }[];
+  trials: MiniTrial[];
+  decision: "submit" | "easy" | null;
+  agents: { agent: string; label: string; model: string; effort: string; problem: string | null }[];
 }
 
 async function handle<T>(res: Response): Promise<T> {
@@ -1464,6 +1491,19 @@ async function handle<T>(res: Response): Promise<T> {
 }
 
 export const api = {
+  getMini: (id: string) => fetch(`${API_BASE_URL}/submissions/${id}/mini`).then(handle<MiniRun>),
+  // fresh: run both agents again instead of keeping finished ones. cap: dollars per agent run.
+  startMini: (id: string, fresh: boolean, cap?: number) => {
+    const q = new URLSearchParams({ fresh_trials: String(fresh) });
+    if (cap !== undefined) q.set("max_cost_per_trial_usd", String(cap));
+    return fetch(`${API_BASE_URL}/submissions/${id}/mini/start?${q}`, { method: "POST" }).then(
+      handle<{ status: string }>,
+    );
+  },
+  cancelMini: (id: string) =>
+    fetch(`${API_BASE_URL}/submissions/${id}/mini/cancel`, { method: "POST" }).then(
+      handle<{ status: string }>,
+    ),
   getAgentModels: () => fetch(`${API_BASE_URL}/agents`).then(handle<Record<string, string>>),
   // Per agent, the models a single run can pick (the .env model first).
   getAgentModelChoices: () =>

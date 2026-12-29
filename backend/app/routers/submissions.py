@@ -100,10 +100,9 @@ def _require_built_submission(submission_id: str, db: Session) -> Submission:
 async def trigger_oracle(
     submission_id: str, n: int = 3, stress: bool = False, db: Session = Depends(get_db)
 ) -> dict[str, str]:
-    """Runs every solution the task declares (`[metadata] oracle_solutions`, at least two) n times each,
-    sequentially, appended to any earlier runs (every run's own result stays visible). The gate needs every
-    solution to score 1 at least 3 times and no run to fail. A task with fewer than two, or with identical
-    ones, is refused. stress=true runs them under CPU load (kind "oracle_stress"); those never count."""
+    """Runs the task's one solution (the first of `[metadata] oracle_solutions`, or solve.sh when none is
+    declared) n times, appended to any earlier runs (every run's own result stays visible). The gate needs it to
+    score 1 at least 3 times and no run to fail. stress=true runs them under CPU load (kind "oracle_stress"); those never count."""
     # CPU-load runs never count for the gate, so one per solution is allowed; the gate's own runs need MIN_RUNS.
     min_runs = 1 if stress else solution_variants.MIN_RUNS
     if n < min_runs or n > settings.max_agent_trials:
@@ -115,7 +114,7 @@ async def trigger_oracle(
     found = solution_variants.oracle_problems(task_root)
     if found:
         raise HTTPException(status_code=400, detail="; ".join(found) + " (docs/oracle-solutions.md)")
-    values = solution_variants.declared_values(task_root)
+    values = solution_variants.oracle_values(task_root)
     kind = "oracle_stress" if stress else "oracle"
 
     last = (
@@ -143,7 +142,7 @@ def _require_oracle_passed(submission_id: str, db: Session) -> None:
     if submission_service.to_schema(submission).oracle.all_passed is not True:
         raise HTTPException(
             status_code=400,
-            detail="the Oracle has not passed: every declared solution must score 1 at least 3 times before this stage opens",
+            detail="the Oracle has not passed: the solution must score 1 at least 3 times with no failed run before this stage opens",
         )
 
 

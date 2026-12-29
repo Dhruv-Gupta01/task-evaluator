@@ -118,6 +118,10 @@ REASONING_EFFORTS = ("low", "medium", "high", "xhigh", "max")
 # install themselves inside the container, were removed on purpose, 2026-12.)
 AGENT = DEFAULT_AGENT
 AGENTS = (AGENT,)
+# The mini version's two agents (services/mini.py), brought back from before 2026-12 for its agent runs only. They
+# install themselves in the task container and call their provider from there, so the key is inside it.
+INSTALLED_AGENTS = {"claude-code": "anthropic", "codex": "openai"}
+_INSTALLED_AGENT_SETUP_TIMEOUT_SEC = 1200  # Node, npm and the CLI can take longer than Harbor's 360 s
 # Models the UI offers besides the one configured in .env. Not a whitelist: any LiteLLM model string is
 # accepted (see valid_model_override), so a newer model needs no code change.
 MODEL_CHOICES: dict[str, tuple[str, ...]] = {
@@ -266,7 +270,7 @@ def _evaluator_kwargs(effort: str) -> dict[str, str]:
 
 def _agent_setup_timeout_sec(agent: str) -> int:
     """0 means Harbor's own default; Terminus-2 installs nothing in the container."""
-    return settings.agent_setup_timeout_sec
+    return settings.agent_setup_timeout_sec or (_INSTALLED_AGENT_SETUP_TIMEOUT_SEC if agent in INSTALLED_AGENTS else 0)
 
 
 def _agent_timeout_sec(config: TaskConfig) -> float:
@@ -320,10 +324,12 @@ _PROVIDER_KEYS = {
 def _agent_config_error(agent: str, model: str | None = None) -> str | None:
     """A reason the run can't start, or None. Terminus-2 runs on this machine, so what it needs is
     the model's provider key in backend/.env (a provider not listed here is left to LiteLLM)."""
-    if agent not in AGENTS:
+    if agent not in AGENTS and agent not in INSTALLED_AGENTS:
         return f"agent must be {AGENT}"
     chosen = _agent_model(agent, model)
     provider = chosen.split("/", 1)[0]
+    if agent in INSTALLED_AGENTS and provider != INSTALLED_AGENTS[agent]:
+        return f"{agent} only runs {INSTALLED_AGENTS[agent]}/* models, not '{chosen}'"
     key = _PROVIDER_KEYS.get(provider)
     if key and not getattr(settings, key[0], None):
         return f"The model '{chosen}' needs {key[1]} in backend/.env."
@@ -368,7 +374,7 @@ def reset_stuck_rows() -> None:
             kept = verifier_soak.interrupted_logs(r.logs) if r.kind == "verifier_soak" else None
             if kept:  # the grades already done: the next soak carries on from them
                 r.logs = kept
-            elif r.kind != "pipeline":  # its logs are the run's saved state, which Resume needs
+            elif r.kind not in ("pipeline", "mini"):  # its logs are the run's saved state, which Resume needs
                 r.logs = "interrupted by backend restart"
             r.finished_at = datetime.now(UTC)
 
@@ -1872,6 +1878,7 @@ async def _retry_infra_agent_failures(
             agent_kwargs=agent_kwargs,
             n_attempts=1,
             n_concurrent=1,
+            agent_setup_timeout_sec=_agent_setup_timeout_sec(agent),
         )
         header = (
             f"{_INFRA_RETRY_MARKER} original attempt: {retry_reason}, "
@@ -2000,22 +2007,27 @@ async def run_agent_trials(
     max_cost_usd: float | None = None,
     model: str | None = None,
     agent_timeout_min: int | None = None,
+    run_index: int | None = None,
 ) -> None:
     """n trials of an LLM agent, one `harbor run` job each, at most the container limit at once. One job per
     trial so a container slot is given back between trials and other stages are not blocked behind all n.
     `agent_timeout_min` limits each trial's agent phase (else the task's own limit). Harbor runs the
     agent inside the task container and only copies tests/ in afterwards to
     verify, so the agent never sees the tests. Each Run row is filled in as
-    its trial finishes (completion order), with tokens and cost in its logs."""
+    its trial finishes (completion order), with tokens and cost in its logs.
+    `run_index` runs that one row only, so two agents can run side by side (the mini version)."""
     db = SessionLocal()
+
+    def mine(query):
+        return query if run_index is None else query.filter(Run.run_index == run_index)
+
     try:
         submission = db.get(Submission, submission_id)
         if submission is None or submission.extracted_path is None:
             return
 
         runs = (
-            db.query(Run)
-            .filter_by(submission_id=submission_id, kind="agent", status="pending")
+            mine(db.query(Run).filter_by(submission_id=submission_id, kind="agent", status="pending"))
             .order_by(Run.run_index)
             .all()
         )  # the router pre-creates the n new rows as pending; earlier trials are left alone
@@ -2116,6 +2128,8 @@ async def run_agent_trials(
                 if cost_cap_usd:
                     caps.append((cost_cap_usd - spent, cost_cap_label))
                 job_cap = min(caps, key=lambda c: c[0]) if caps else (None, "")
+                # Claude Code's log stays in the container, so the cost watchdog can't see it: it caps itself.
+                own_cap = {"max_budget_usd": f"{max(job_cap[0], 0.01):.2f}"} if agent == "claude-code" and job_cap[0] else {}
                 result = await harbor_runner.run_job(
                     task_root,
                     agent,
@@ -2123,7 +2137,7 @@ async def run_agent_trials(
                     f"agent-{uuid.uuid4().hex[:8]}",
                     timeout_sec,
                     model=model,
-                    agent_kwargs=agent_kwargs,
+                    agent_kwargs={**agent_kwargs, **own_cap},
                     n_attempts=1,
                     n_concurrent=1,
                     agent_setup_timeout_sec=_agent_setup_timeout_sec(agent),
@@ -2154,7 +2168,7 @@ async def run_agent_trials(
         except Exception:  # noqa: BLE001
             traceback.print_exc()
     except Exception:
-        runs = db.query(Run).filter_by(submission_id=submission_id, kind="agent").all()
+        runs = mine(db.query(Run).filter_by(submission_id=submission_id, kind="agent")).all()
         for r in runs:
             if r.status in _STUCK_STATUSES:
                 r.status = "failed"

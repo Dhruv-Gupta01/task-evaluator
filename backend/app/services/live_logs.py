@@ -45,6 +45,8 @@ _LIVE_FILE = {"build": "build.log", "fresh_build": "fresh-build.log"}
 KINDS: dict[str, tuple[str, str]] = {
     "trajectory.json": ("Agent steps", "snapshot"),
     "terminus_2.pane": ("Agent's terminal", "snapshot"),
+    "claude-code.txt": ("Claude Code output", "append"),
+    "codex.txt": ("Codex output", "append"),
     "trial.log": ("Trial log", "append"),
     "test-stdout.txt": ("Grader output", "append"),
     "exception.txt": ("Error", "append"),

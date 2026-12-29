@@ -1,5 +1,8 @@
 # Task Evaluator
 
+> **This is the `mini` branch.** The page a submission opens on runs five gates and gives one verdict (submit, or too
+> easy). See [`docs/MINI.md`](docs/MINI.md) for what differs; the rest of this README describes the full version.
+
 A local platform for grading Terminal-Bench-style task submissions. A candidate/task-author
 uploads a task zip (environment + solution + tests), and the platform runs it through five
 gates against real Docker containers, plus about twenty advisory checks (see

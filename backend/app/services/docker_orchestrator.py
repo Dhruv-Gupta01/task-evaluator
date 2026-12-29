@@ -210,7 +210,11 @@ def reap_orphans() -> None:
     can't run its own try/finally cleanup, so these must be swept on boot."""
     client = get_client()
     containers = client.containers.list(all=True, filters={"label": CONTAINER_LABEL_KEY})
+    own = get_settings().storage_dir / "submissions"
     for c in containers:
+        # Another checkout's backend may be running on this machine: only sweep submissions stored here.
+        if not (own / (c.labels.get(CONTAINER_LABEL_KEY) or "?")).is_dir():
+            continue
         try:
             c.remove(force=True)
         except Exception:

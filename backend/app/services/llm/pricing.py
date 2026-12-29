@@ -22,6 +22,8 @@ PRICES_PER_M: dict[str, tuple[float, float, float, float]] = {
     "gemini-3.5-flash-lite": (0.30, 0.03, 2.50, 0.30),
     # Anthropic list price; cache reads are 0.025x input on Fable 5.1, 5-minute cache writes 1.25x.
     "claude-fable-5-1": (10.0, 0.25, 50.0, 12.5),
+    # Fable 5.2: $8 / $40 per M, cache read $0.20, 5-minute cache write $10 (LiteLLM's cost map in Harbor 0.28.0).
+    "claude-fable-5-2": (8.0, 0.20, 40.0, 10.0),
     # Sonnet 5.5: $2 / $10 per M, cache read 0.1x, 5-minute cache write 1.25x.
     "claude-sonnet-5-5": (2.0, 0.20, 10.0, 2.5),
     # Haiku 5.5: $0.10 / $0.50 per M for prompts up to 100K tokens ($0.50 / $2.50 beyond, not

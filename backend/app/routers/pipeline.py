@@ -52,7 +52,7 @@ def card_verdict(db: Session, sid: str, key: str, schema=None) -> tuple[str, str
             return pipeline.NOT_RUN, None
         if _busy(rows):
             return pipeline.RUNNING, None
-        latest = rows[-len(solution_variants.declared_values(_root(submission)) or [None]):]
+        latest = rows[-len(solution_variants.oracle_values(_root(submission))):]
         if all(r.reward == 1 for r in latest):
             return pipeline.PASSED, None
         return pipeline.FAILED, "a solution did not score 1 under CPU load"

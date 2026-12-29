@@ -8,6 +8,10 @@ A local platform for grading Terminal-Bench-style task submissions. A user uploa
 
 Two apps live in one repo: a FastAPI backend in `backend/` and a TanStack Start (React 19, Vite, Tailwind v4, shadcn/ui) frontend at the repo root.
 
+## Branch `mini`
+
+This branch is the mini version (`docs/MINI.md`); where it differs from the text below, this section wins. `/mini/$id` runs Build, Oracle, Nop and Sufficiency, then one Claude Code and one Codex trial (`services/mini.py` holds the rule, `routers/mini.py` runs it, Run kind `mini`): both fail = submit, both pass = easy, a split = the agent that passed runs once more and decides. The Oracle needs **one** solution (`solution_variants.oracle_values`: solve.sh as it is, or the first declared value) and identical solutions only warn. `task_runner.INSTALLED_AGENTS` (`claude-code`, `codex`) are accepted by `run_agent_trials` for the mini run only; `AGENTS` and every endpoint still take Terminus-2 only. They run inside the task container with their provider's key in it. Codex's live cost for the cap is read from its session files in the container (`harbor_runner.codex_cost_from_rollout`). Results of the trials are read from the `agent` Run rows, never copied. `reap_orphans` removes only containers of submissions in this checkout's `storage/`, so two backends can share one Docker. Tests: `tests/test_mini.py`.
+
 ## Lovable constraints (from AGENTS.md)
 
 The repo is connected to Lovable. **Never force-push, and never rebase, amend or squash commits that are already pushed.** Commits pushed to the connected branch (`main`) sync into the Lovable editor, so keep that branch working.
